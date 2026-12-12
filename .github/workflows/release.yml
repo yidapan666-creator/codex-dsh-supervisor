@@ -1,4 +1,4 @@
-name: Codex DSH Supervisor Release
+name: Codex MCP Harness Release
 
 on:
   push:

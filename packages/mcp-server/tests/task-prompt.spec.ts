@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseTaskPacket } from '../src/fold.js'
 import type { TaskPacketV2 } from '../src/contracts.js'
 import {
   compileTaskPrompt, DEFAULT_MAX_DIRECT_CHILDREN, normalizeExecutionBrief, normalizeTaskInstructions,
@@ -57,12 +58,32 @@ describe('Codex-to-DSH task instruction compiler', () => {
     expect(prompt).toContain('riskLevel')
     expect(prompt).toContain('BEFORE implementing')
     expect(prompt).toContain('supervisor_review')
+    expect(prompt).toContain('before a third attempt')
+    expect(prompt).toContain('category=plan_change')
     expect(prompt).toContain('bounded Host execution grant before implementation')
     expect(prompt).toContain('Routine milestones')
     expect(prompt).toContain('Standard/native tools')
     expect(prompt).toContain('generic steer are not approvals')
     expect(prompt).toContain('Treat executionBrief as a bounded work map')
     expect(prompt).toContain(JSON.stringify(packet))
+  })
+
+  it('round-trips an evidence-based engineering baseline without changing scope or unknowns', () => {
+    const packet: TaskPacketV2 = {
+      schemaVersion: 2, sessionId: 'session-1', runId: '11111111-1111-4111-8111-111111111111',
+      completionToken: '22222222-2222-4222-8222-222222222222', objective: 'Make recovery retry-safe',
+      writerMode: 'writer', supervisionMode: 'reviewed',
+      context: 'RECOVERY: reuse the existing request lookup. Crash after commit before receipt remains unknown; inspect src/recovery.ts before implementation.',
+      ...normalizeTaskInstructions({ writerMode: 'writer', allowedScope: ['src/recovery.ts', 'tests/recovery.spec.ts'],
+        constraints: ['Preserve user changes.', 'Keep request identity and the public response schema.'], authority: { maxDirectChildren: 0 } }),
+      executionBrief: normalizeExecutionBrief('Make recovery retry-safe', {
+        workstreams: [{ id: 'RECOVERY', outcome: 'Safe retry', delegation: 'root', doneWhen: ['Retry after a lost receipt does not dispatch twice.'], evidenceToGather: ['Inspect the commit/receipt boundary and its test.'] }],
+        integration: ['Root integrates the change; identity or public schema changes require review.'],
+      }),
+    }
+    const recovered = parseTaskPacket([{ type: 'user/message', seq: 0, time: 0,
+      data: { content: [{ type: 'text', text: compileTaskPrompt(packet) }] } }])
+    expect(recovered).toEqual(packet)
   })
 
   it('keeps delegated supervision autonomous while preserving bounded evidence', () => {
@@ -78,6 +99,7 @@ describe('Codex-to-DSH task instruction compiler', () => {
     expect(prompt).toContain('delegated supervision')
     expect(prompt).toContain('structured terminal evidence')
     expect(prompt).not.toContain('call supervisor_review')
+    expect(prompt).not.toContain('before a third attempt')
   })
 
   it('marks an omitted decomposition as an explicit single-stream fallback', () => {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Codex DSH Supervisor — durable workflow</title>
+  <title>Codex MCP Harness — durable workflow</title>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -58,7 +58,7 @@
     <p class="dek">Codex owns supervision. The DSH Host owns execution and survives Codex or MCP restarts.</p>
 
     <svg viewBox="0 0 1200 604" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="dsh-supervision-workflow-title dsh-supervision-workflow-desc">
-      <title id="dsh-supervision-workflow-title">Codex DSH Supervisor durable workflow</title>
+      <title id="dsh-supervision-workflow-title">Codex MCP Harness durable workflow</title>
       <desc id="dsh-supervision-workflow-desc">Architecture showing a task moving from the user through Codex and its MCP gateway into an independent DSH Host, where one Root and its children work in a scoped Git worktree while durable state enables observation and reconnect.</desc>
       <defs>
         <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>

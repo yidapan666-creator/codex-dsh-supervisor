@@ -1,4 +1,6 @@
 import { type ExecutionControlInput, type ExecutionState } from './execution-control.js'
+import { projectPlanCheck, routePlanCheck } from './plan-check.js'
+import { buildReviewContext, reviewContextInputSchema, type ReviewContextInput, type ReviewContext } from './review-context.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
@@ -271,25 +273,16 @@ function hookBudgetStop(events: readonly DshEvent[], afterSeq: number, runId: st
   }
 }
 
-/** A direct child belongs to this run only after a post-boundary activation that does not start another run. */
+/** A direct child belongs to this run only after its own post-boundary activation, regardless of copied packet text. */
 function affiliatedChildActivation(
   events: readonly DshEvent[],
-  childSessionId: string,
+  _childSessionId: string,
   rootBoundaryTime: number,
-  runId: string,
+  _runId: string,
 ): DshEvent | undefined {
-  const nested = taskPacketEntries(events).findLast(({ packet, seq }) => {
-    const boundary = events.find(event => event.seq === seq)
-    return packet.schemaVersion === 2 && packet.sessionId === childSessionId
-      && boundary !== undefined && boundary.time >= rootBoundaryTime
-  })
-  if (nested !== undefined && nested.packet.schemaVersion === 2 && nested.packet.runId !== runId) return undefined
-  return events.find((event) => {
-    if (event.type !== 'user/message' || event.time < rootBoundaryTime) return false
-    const packet = parseTaskPacket([event])
-    return packet === undefined || (packet.schemaVersion === 2 && packet.sessionId === childSessionId
-      && packet.runId === runId)
-  })
+  // Parent lineage and the own-event activation window are Host facts; prompt markers are not.
+  const ownStart = (events.findLast(event => event.type === 'session/end-seed')?.seq ?? -1) + 1
+  return events.find(event => event.seq >= ownStart && event.type === 'user/message' && (event.time ?? -1) >= rootBoundaryTime)
 }
 
 export interface GatewayConfig {
@@ -1192,7 +1185,6 @@ export class GatewayManager {
     snapshot: Parameters<typeof deriveObservation>[0],
     connection: HostConnection,
   ): Promise<Observation> {
-    observation = await this.withExecutionAuthority(observation, snapshot, connection)
     if (observation.budget !== undefined) {
       const state = await connection.tokenBudgetState({
         schemaVersion: 1,
@@ -1378,6 +1370,7 @@ export class GatewayManager {
     snapshot = validated.snapshot
     observation = validated.observation
     observation = await this.validateRecoveryContinuation(connection, snapshot, observation)
+    observation = await this.withExecutionAuthority(observation, snapshot, connection)
     const recovered: Observation = observation.recovery?.kind === 'CONTINUATION_REQUIRED'
       || observation.stage === 'recovery-effects-truncated'
       || observation.failure?.kind === 'PROTOCOL_ERROR'
@@ -1412,12 +1405,13 @@ export class GatewayManager {
       snapshot = validated.snapshot
       observation = validated.observation
       observation = await this.validateRecoveryContinuation(connection, snapshot, observation)
-      observation = await this.withExecutionAuthority(observation, snapshot, connection)
+      observation = await this.withExecutionAuthority(observation, snapshot, connection, input.afterAsOfSeq)
       if (input.afterAsOfSeq !== undefined && input.afterAsOfSeq > observation.asOfSeq) {
         throw new Error(`afterAsOfSeq ${String(input.afterAsOfSeq)} is ahead of observed asOfSeq ${String(observation.asOfSeq)}`)
       }
       progressFromAsOfSeq ??= observation.asOfSeq
-      const observed = progressObservation(observation, snapshot, progressFromAsOfSeq)
+      // Ordinary mux frames need a routing decision, not a full activity report.
+      // Build the heartbeat only for the authoritative snapshot being delivered.
       if (observation.decision?.timing === 'immediate') {
         // Mux frames make boundaries visible immediately, but reconcile once
         // before returning so missing frames or replay state cannot decide a
@@ -1428,7 +1422,7 @@ export class GatewayManager {
           nextReconcileAt = Date.now() + WAIT_RECONCILE_INTERVAL_MS
           continue
         }
-        return this.withRunJournal(observed, snapshot, connection)
+        return this.withRunJournal(progressObservation(observation, snapshot, progressFromAsOfSeq), snapshot, connection)
       }
       const remaining = cadenceExpired ? 0 : deadline - Date.now()
       if (remaining <= 0) {
@@ -1437,17 +1431,10 @@ export class GatewayManager {
         if (!authoritative) {
           snapshot = await connection.refreshSession(sessionId)
           authoritative = true
-          let finalObservation = this.observationForRun(snapshot, sessionId, input.runId)
-          const finalValidated = await this.validateRunTreeCompletion(connection, snapshot, finalObservation)
-          snapshot = finalValidated.snapshot
-          finalObservation = finalValidated.observation
-          finalObservation = await this.validateRecoveryContinuation(connection, snapshot, finalObservation)
-          const finalObserved = progressObservation(finalObservation, snapshot, progressFromAsOfSeq)
-          const result = finalObservation.decision?.timing !== 'immediate'
-            ? timeoutObservation(finalObserved, timeoutMs)
-            : finalObserved
-          return this.withRunJournal(result, snapshot, connection)
+          cadenceExpired = true
+          continue
         }
+        const observed = progressObservation(observation, snapshot, progressFromAsOfSeq)
         return this.withRunJournal(timeoutObservation(observed, timeoutMs), snapshot, connection)
       }
       const untilReconcile = Math.max(0, nextReconcileAt - Date.now())
@@ -1478,11 +1465,35 @@ export class GatewayManager {
     return observation
   }
 
+  async reviewContext(input: ReviewContextInput): Promise<ReviewContext> {
+    input = reviewContextInputSchema.parse(input)
+    const connection = await this.locate(input.sessionId)
+    // Copy before awaiting another transport: cached event arrays may advance.
+    const snapshot = structuredClone(await connection.refreshSession(input.sessionId))
+    const packet = parseTaskPacket(snapshot.events)
+    if (snapshot.events.at(-1)?.seq !== input.asOfSeq || packet?.schemaVersion !== 2
+      || packet.sessionId !== input.sessionId || packet.runId !== input.runId
+      || packet.supervisionMode !== 'reviewed' || packet.executionReviewContract !== 'execution-lease-v1') {
+      throw new Error('Review context requires the exact current reviewed run and observation; reobserve without redispatch')
+    }
+    const authority = await connection.executionControl({ sessionId: input.sessionId, runId: input.runId,
+      action: 'status', asOfSeq: input.asOfSeq, ...input.issueCursor === undefined ? {} : { issueCursor: input.issueCursor },
+      ...input.historyCursor === undefined ? {} : { historyCursor: input.historyCursor } })
+    return buildReviewContext(snapshot, authority, input)
+  }
+
   async executionControl(input: ExecutionControlInput): Promise<ExecutionState> {
     const connection = await this.locate(input.sessionId)
     const snapshot = await connection.refreshSession(input.sessionId)
     const observation = this.observationForRun(snapshot, input.sessionId, input.runId)
     if (observation.runId !== input.runId || observation.failure?.stale) throw new Error('Execution control requires the exact current run')
+    if (input.action === 'renew' || (input.action === 'grant' && input.judgment !== undefined)) {
+      const packet = parseTaskPacket(snapshot.events)
+      const j = input.judgment
+      const stream = packet?.schemaVersion === 2 ? packet.executionBrief?.workstreams.find(s => s.id === j?.workstreamId) : undefined
+      if (j === undefined || j.asOfSeq <= (taskBoundarySeq(snapshot.events) ?? -1)
+        || !snapshot.events.some(e => e.seq === j.asOfSeq) || stream === undefined || j.doneWhenIndex >= stream.doneWhen.length) throw new Error('Renewal requires an existing current-run observation and doneWhen judgment')
+    }
     if (input.action === 'record_review') {
       const validated = await this.validateRunTreeCompletion(connection, snapshot, observation)
       if (validated.observation.status !== 'COMPLETED' || validated.observation.asOfSeq !== input.asOfSeq) throw new Error('Independent review requires the exact validated worker completion boundary')
@@ -1493,39 +1504,48 @@ export class GatewayManager {
     return connection.executionControl(input)
   }
 
-  private async withExecutionAuthority(observation: Observation, snapshot: Parameters<typeof deriveObservation>[0], connection: HostConnection): Promise<Observation> {
+  private async withExecutionAuthority(observation: Observation, snapshot: TaskRuntimeState, connection: HostConnection,
+    afterAsOfSeq?: number): Promise<Observation> {
     const packet = parseTaskPacket(snapshot.events)
     if (packet?.schemaVersion !== 2 || packet.executionReviewContract !== 'execution-lease-v1' || packet.runId !== observation.runId) return observation
     const executionAuthority = await connection.executionControl({ sessionId: observation.sessionId, runId: observation.runId, action: 'status' })
+    if (observation.status === 'COMPLETED' && executionAuthority.reviewIssues !== undefined
+      && (executionAuthority.reviewIssues.openCount > 0 || executionAuthority.reviewIssues.invalidRecords > 0)) return {
+      ...observation, executionAuthority, status: 'FAILED', stage: 'terminal-review-evidence',
+      summary: 'Durable unresolved or invalid review evidence prevents completion.',
+      failure: { kind: 'PROTOCOL_ERROR', message: 'Review evidence remains unresolved at the completion boundary.', retryable: true },
+    }
     // Preserve native questions, failures and terminal validation. This separate Host state is not a worker summary.
-    const paused = ['AWAITING_GRANT', 'PAUSED', 'EXPIRED', 'RESTARTED'].includes(executionAuthority.status)
+    const paused = ['AWAITING_GRANT', 'AWAITING_REVIEW', 'PAUSED', 'EXPIRED', 'RESTARTED'].includes(executionAuthority.status)
     if (paused && observation.decision?.timing !== 'immediate') {
       const { wait: _wait, ...withoutTimeout } = observation
       return { ...withoutTimeout, executionAuthority, status: 'SUPERVISOR_REQUIRED',
         summary: 'Host execution authority is closed. Inspect the current phase and doneWhen; explicitly grant, revise or keep paused. No task redispatch is needed.',
         decision: { ...observation.decision!, timing: 'immediate', audience: 'supervisor', action: 'REVIEW_WORKER_REQUEST', reasonCode: 'EXECUTION_AUTHORITY_REQUIRED' } }
     }
-    return { ...observation, executionAuthority }
+    const current = { ...observation, executionAuthority }
+    if (observation.failure || observation.sessionId !== packet.sessionId || observation.stage === 'children-running'
+      || observation.stage === 'child-settlement-unverified') return current
+    return routePlanCheck(current, projectPlanCheck(snapshot, packet, executionAuthority, observation.asOfSeq),
+      this.policiesFor(snapshot).active, afterAsOfSeq)
   }
 
   async steer(input: SessionAddress & { runId?: string | undefined; message: string }): Promise<Record<string, unknown>> {
+    if (input.runId === undefined) throw new Error('Run control requires an exact runId')
     const sessionId = sessionIdOf(input)
     const connection = await this.locate(sessionId)
     this.assertCurrentRun(await connection.refreshSession(sessionId), input.runId)
-    unwrap(await connection.api.sessions.prompt({
-      sessionId: sessionId as SessionId,
-      mode: 'steer',
-      content: [{ type: 'text', text: input.message }],
-    }))
-    return { accepted: true, sessionId, taskId: sessionId, runId: input.runId }
+    const receipt = await connection.controlRun({ schemaVersion: 1, sessionId, runId: input.runId, action: 'steer', message: input.message })
+    return { ...receipt, taskId: sessionId }
   }
 
   async cancel(input: SessionAddress & { runId?: string | undefined }): Promise<Record<string, unknown>> {
+    if (input.runId === undefined) throw new Error('Run control requires an exact runId')
     const sessionId = sessionIdOf(input)
     const connection = await this.locate(sessionId)
     this.assertCurrentRun(await connection.refreshSession(sessionId), input.runId)
-    unwrap(await connection.api.sessions.cancel({ sessionId: sessionId as SessionId }))
-    return { accepted: true, sessionId, taskId: sessionId, runId: input.runId }
+    const receipt = await connection.controlRun({ schemaVersion: 1, sessionId, runId: input.runId, action: 'cancel' })
+    return { ...receipt, taskId: sessionId }
   }
 
   async answerApproval(input: SessionAddress & { runId?: string | undefined; rpcId: string; outcome: 'allowed-once' | 'rejected' }): Promise<Record<string, unknown>> {

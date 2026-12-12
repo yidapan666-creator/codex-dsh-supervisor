@@ -1,4 +1,4 @@
-import { executionStateSchema } from './execution-control.js'
+import { executionStateSchema, reviewIssueUpdateSchema } from './execution-control.js'
 import { z } from 'zod'
 import { DECISION_CATEGORIES, DECISION_IMPACTS } from '@dsh-gate/decision-policy'
 
@@ -174,6 +174,7 @@ export const reviewPathSchema = z.string().min(1).max(256).refine(value =>
 'expected a concrete workspace-relative path')
 export const reviewWatchPathsSchema = z.array(reviewPathSchema).max(16)
 export const reviewEvidenceSchema = z.object({
+  issueUpdates: z.array(reviewIssueUpdateSchema).max(8).refine(items => new Set(items.map(i => i.id)).size === items.length, "duplicate issue ID").optional(),
   criteria: z.array(z.object({
     workstreamId: z.string().regex(/^[A-Z][A-Z0-9_-]{0,15}$/),
     doneWhenIndex: z.number().int().nonnegative(),
@@ -315,6 +316,26 @@ export const recoveryCapsuleSchema = z.object({
 })
 export type RecoveryCapsule = z.infer<typeof recoveryCapsuleSchema>
 
+const criterionRefSchema = reviewEvidenceSchema.shape.criteria.element.pick({ workstreamId: true, doneWhenIndex: true })
+const claimSchema = reviewEvidenceSchema.shape.criteria.element.extend({ seq: z.number().int().nonnegative() })
+export const planCheckSchema = z.object({
+  sinceSeq: z.number().int().nonnegative(),
+  stepsSinceEvidence: z.number().int().nonnegative(),
+  stepCheckpointSeq: z.number().int().nonnegative().optional(),
+  focus: criterionRefSchema.extend({
+    asOfSeq: z.number().int().nonnegative(), nextExpected: z.string().max(256),
+    doneWhen: z.string().max(512), latestClaim: claimSchema.optional(),
+  }).optional(),
+  reportedChange: z.object({
+    seq: z.number().int().nonnegative(), planChanges: reviewEvidenceSchema.shape.planChanges,
+    omitted: z.number().int().nonnegative(),
+  }).strict().optional(),
+  reportedRegression: z.object({
+    previous: claimSchema, current: claimSchema, doneWhen: z.string().max(512),
+  }).strict().optional(),
+}).strict()
+export type PlanCheck = z.infer<typeof planCheckSchema>
+
 export const observationSchema = z.object({
   schemaVersion: z.literal(1),
   hostInstanceId: z.string().max(512),
@@ -430,10 +451,17 @@ export const observationSchema = z.object({
   recoveryCapsule: recoveryCapsuleSchema.optional(),
   projectActivity: projectActivitySchema.optional(),
   progress: progressHeartbeatSchema.optional(),
+  planCheck: planCheckSchema.optional(),
+  verificationRetry: z.object({
+    source: z.literal('ROOT_BASH_RESULT'),
+    command: z.string().min(1).max(60),
+    firstResultSeq: z.number().int().nonnegative(),
+    secondResultSeq: z.number().int().nonnegative(),
+  }).strict().optional(),
   reviewSignals: z.object({
     source: z.literal('HOST_EVENT_FOLD'),
     reasons: z.array(z.enum(['WATCHED_PATH_CHANGED', 'NEGATIVE_VERIFICATION', 'WORKER_MILESTONE',
-      'SUMMARY_MISSING', 'SUMMARY_INCOMPLETE', 'SUMMARY_INVALID', 'ACTIVITY_COVERAGE_GAP'])).max(7),
+      'SUMMARY_MISSING', 'SUMMARY_INCOMPLETE', 'SUMMARY_INVALID', 'ACTIVITY_COVERAGE_GAP', 'UNRESOLVED_REVIEW_ISSUES'])).max(8),
     watchedFiles: z.array(z.string().max(256)).max(16),
     summaryCoverage: z.enum(['MISSING', 'INCOMPLETE', 'INVALID', 'PROVIDED']),
     activityCoverage: z.enum(['complete', 'partial']),

@@ -164,7 +164,7 @@ describe('Host token budget fold', () => {
     })
   })
 
-  it('keeps a separately supervised nested root out of its ancestor budget', () => {
+  it('counts an affiliated child even when its prompt claims another supervised run', () => {
     const root = {
       header: { id: 'root' },
       events: [packetEvent(0, 100), usage(1, 110, 1, 1, 15, 5)],
@@ -178,8 +178,8 @@ describe('Host token budget fold', () => {
     }
 
     expect(liveTokenBudgetState([root, child], 'root', runId, 100)).toMatchObject({
-      usedTokens: 20,
-      sessions: 1,
+      usedTokens: 70,
+      sessions: 2,
     })
     expect(liveTokenBudgetState([root, child], 'child', nestedRunId, 100)).toMatchObject({
       usedTokens: 50,
@@ -239,7 +239,7 @@ describe('Host token budget fold', () => {
     expect(cancellations[0]).toContain('used=150')
   })
 
-  it('immediately cancels the whole live run tree when a child usage event exhausts the budget', () => {
+  it.each(['plain', 'copied-root', 'child-packet'])('immediately cancels the whole tree for exhausted %s child usage', kind => {
     const root = {
       header: { id: 'root' },
       events: [packetEvent(0, 100), usage(1, 110, 1, 1, 60, 40)],
@@ -247,7 +247,7 @@ describe('Host token budget fold', () => {
     const childUsage = usage(1, 130, 1, 1, 30, 20)
     const child = {
       header: { id: 'child', createdAt: 120, parentSession: 'root' },
-      events: [userMessage(0, 121), childUsage],
+      events: [kind === 'plain' ? userMessage(0, 121) : packetEvent(0, 121, kind === 'copied-root' ? runId : nestedRunId, kind === 'copied-root' ? 'root' : 'child'), childUsage],
     }
     const cancelled = new Set<string>()
     const agents = [root, child].map(session => ({

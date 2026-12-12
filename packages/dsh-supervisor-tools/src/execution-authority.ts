@@ -4,11 +4,32 @@ import { mkdir, open, readFile, rename, unlink, lstat, realpath } from 'node:fs/
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ReviewIssueLedger } from './review-issues.js'
 import { authorizeSupervisorRequest } from './host-auth.js'
+import { appendDecision, decisionHistoryPage, validDecisionHistory, type DecisionDetail, type DecisionHistory, type DecisionHistoryPage } from './decision-history.js'
 
 export const EXECUTION_CONTRACT = 'execution-lease-v1'
 export const EXECUTION_CONTROL_PATH = '/api/dsh-gate.execution-control'
+export interface RenewalJudgment {
+  asOfSeq: number
+  decision: 'continue'
+  workstreamId: string
+  doneWhenIndex: number
+  evidence: string
+  nextExpected: string
+}
+export function validRenewalJudgment(value: unknown): value is RenewalJudgment {
+  if (typeof value !== 'object' || value === null) return false
+  const j = value as RenewalJudgment
+  return Object.keys(j).length === 6 && j.decision === 'continue'
+    && Number.isSafeInteger(j.asOfSeq) && j.asOfSeq >= 0
+    && typeof j.workstreamId === 'string' && /^[A-Z][A-Z0-9_-]{0,15}$/.test(j.workstreamId)
+    && Number.isSafeInteger(j.doneWhenIndex) && j.doneWhenIndex >= 0
+    && typeof j.evidence === 'string' && !!j.evidence.trim() && j.evidence.length <= 512
+    && typeof j.nextExpected === 'string' && !!j.nextExpected.trim() && j.nextExpected.length <= 256
+}
 export interface ExecutionState {
+  decisionHistory?: DecisionHistory
   contract: typeof EXECUTION_CONTRACT
   sessionId: string
   runId: string
@@ -21,11 +42,16 @@ export interface ExecutionState {
   paths: string[]
   opaqueTools: string[]
   reason: string
+  lastRenewal?: RenewalJudgment & { recordedAt: number; source: 'SUPERVISOR_DECLARATION' }
+  review?: { id: string; status: 'pending' | 'approved' | 'rejected' }
   independentReview?: { verdict: 'ACCEPTED' | 'REJECTED'; asOfSeq: number; evidence: string; recordedAt: number; source: 'SUPERVISOR_DECLARATION' }
 }
 export interface ExecutionCommand {
   sessionId: string; runId: string
   action: 'status' | 'grant' | 'renew' | 'pause' | 'revise' | 'record_review'
+  judgment?: RenewalJudgment
+  issueCursor?: string
+  historyCursor?: string
   verdict?: 'ACCEPTED' | 'REJECTED'
   asOfSeq?: number
   evidence?: string
@@ -37,13 +63,18 @@ export interface ExecutionCommand {
   leaseMs?: number
   maxEffects?: number
 }
-export interface ExecutionView extends ExecutionState {
-  status: 'INVESTIGATING' | 'GRANTED' | 'PAUSED' | 'EXPIRED' | 'RESTARTED' | 'AWAITING_GRANT'
+export interface ExecutionView extends Omit<ExecutionState, 'decisionHistory'> {
+  decisionHistory: DecisionHistoryPage
+  /** Event boundary validated by the Host while reading authority; never persisted as authority. */
+  evidenceAsOfSeq?: number
+  reviewIssues?: ReviewIssueLedger
+  status: 'INVESTIGATING' | 'GRANTED' | 'PAUSED' | 'EXPIRED' | 'RESTARTED' | 'AWAITING_GRANT' | 'AWAITING_REVIEW'
   waitingEffects: number
   activeEffects: number
   quiescence: 'NO_TRACKED_EFFECTS' | 'EFFECTS_IN_FLIGHT'
   externalEffectConfinement: 'NOT_PROVIDED'
 }
+export interface ExecutionContext { validate(): void; reviewIssues(): ReviewIssueLedger }
 export interface ExecutionStore {
   read(sessionId: string, runId: string): Promise<ExecutionState | undefined>
   write(state: ExecutionState): Promise<void>
@@ -66,10 +97,17 @@ function parseState(text: string, sessionId: string, runId: string): ExecutionSt
     || !Number.isSafeInteger(s.remainingEffects) || s.remainingEffects < 0 || s.remainingEffects > 64
     || !Array.isArray(s.paths) || !s.paths.every(p => typeof p === 'string' && validPath(p))
     || !Array.isArray(s.opaqueTools) || !s.opaqueTools.every(p => typeof p === 'string')) throw new Error('corrupt execution authority; fail closed')
+  if (s.review !== undefined && (typeof s.review.id !== 'string' || !s.review.id || s.review.id.length > 128
+    || !['pending', 'approved', 'rejected'].includes(s.review.status))) throw new Error('corrupt execution review identity')
+  if (s.lastRenewal !== undefined) {
+    const { recordedAt, source, ...judgment } = s.lastRenewal
+    if (!validRenewalJudgment(judgment) || source !== 'SUPERVISOR_DECLARATION' || !Number.isSafeInteger(recordedAt) || recordedAt < 0) throw new Error('corrupt renewal judgment')
+  }
   const review = s.independentReview
   if (review !== undefined && (review.source !== 'SUPERVISOR_DECLARATION' || !['ACCEPTED', 'REJECTED'].includes(review.verdict)
     || !Number.isSafeInteger(review.asOfSeq) || review.asOfSeq < 0 || !Number.isSafeInteger(review.recordedAt)
     || typeof review.evidence !== 'string' || review.evidence.length === 0 || review.evidence.length > 1024)) throw new Error('corrupt independent review declaration')
+  if (s.decisionHistory !== undefined && !validDecisionHistory(s.decisionHistory, s.generation, validRenewalJudgment)) throw new Error('corrupt supervision decision history')
   return s
 }
 export class FileExecutionStore implements ExecutionStore {
@@ -134,33 +172,87 @@ export class ExecutionAuthority {
     if (s.bootId !== this.bootId) return 'RESTARTED'
     if (s.mode === 'paused') return 'PAUSED'
     if (s.mode === 'granted' && (s.expiresAt <= this.now() || s.remainingEffects === 0)) return 'EXPIRED'
+    if (s.review?.status === 'pending') return 'AWAITING_REVIEW'
     if (s.mode === 'granted') return 'GRANTED'
     return (this.waiting.get(key(s.sessionId, s.runId)) ?? 0) > 0 ? 'AWAITING_GRANT' : 'INVESTIGATING'
   }
-  private view(s: ExecutionState): ExecutionView {
+  private view(s: ExecutionState, historyCursor?: string): ExecutionView {
     const k = key(s.sessionId, s.runId)
     const activeEffects = [...this.active.values()].filter(v => v === k).length
-    return { ...structuredClone(s), status: this.status(s), waitingEffects: this.waiting.get(k) ?? 0, activeEffects,
+    const { decisionHistory: _history, ...state } = structuredClone(s)
+    return { ...state, decisionHistory: decisionHistoryPage(s, historyCursor), status: this.status(s), waitingEffects: this.waiting.get(k) ?? 0, activeEffects,
       quiescence: activeEffects === 0 ? 'NO_TRACKED_EFFECTS' : 'EFFECTS_IN_FLIGHT', externalEffectConfinement: 'NOT_PROVIDED' }
+  }
+  // Share only the current observable target. Keep supervisory assessment,
+  // authority capabilities and other phases out of worker tool results.
+  workerTarget(sessionId: string, runId: string, reviewId?: string) {
+    // Progress can be emitted during a grant write. Never join the control
+    // queue here. save() withdraws this cache until publication succeeds.
+    const state = this.states.get(key(sessionId, runId))
+    if (!state || this.status(state) !== 'GRANTED') return undefined
+    const j = state.lastRenewal
+    if (!j || (reviewId !== undefined
+      && (state.review?.id !== reviewId || state.review.status !== 'approved'))) return undefined
+    return { generation: state.generation, asOfSeq: j.asOfSeq,
+      workstreamId: j.workstreamId, doneWhenIndex: j.doneWhenIndex, nextExpected: j.nextExpected }
   }
   async inspect(sessionId: string, runId: string): Promise<ExecutionView> {
     return this.serial(sessionId, runId, async () => this.view(await this.load(sessionId, runId)))
   }
-  private async save(s: ExecutionState): Promise<void> {
+  private record(previous: ExecutionState, next: ExecutionState, detail: DecisionDetail): void {
+    const history = appendDecision(previous, next, detail, this.now(), this.status(previous), this.status(next))
+    if (!validDecisionHistory(history, next.generation, validRenewalJudgment)) throw new Error('Invalid decision history transition')
+    next.decisionHistory = history
+  }
+  private async save(s: ExecutionState, cancellation?: AbortSignal, validate?: () => void): Promise<void> {
     const k = key(s.sessionId, s.runId)
     // Withdraw cached authority before asynchronous persistence; the final native guard fails closed during the write.
     this.states.delete(k)
     this.faults.add(k)
     await this.store.write(s)
+    if (cancellation?.aborted && s.review?.status === 'approved') {
+      const before = { ...s }
+      s.generation++
+      s.review = { id: s.review.id, status: 'rejected' }
+      s.mode = 'investigating'; s.paths = []; s.opaqueTools = []; s.expiresAt = 0; s.remainingEffects = 0
+      s.reason = 'Supervisor requested revision; approval was cancelled during persistence.'
+      this.record(before, s, { action: 'authority_invalidated', source: 'HOST_ENFORCEMENT' })
+      // Cached authority stays withdrawn across both writes; persistence failure remains closed.
+      await this.store.write(s)
+    }
+    try { validate?.() } catch (error) {
+      // A grant whose evidence changed during I/O must never become executable.
+      const before = s
+      s = { ...s, generation: s.generation + 1, mode: 'paused', remainingEffects: 0, expiresAt: 0,
+        paths: [], opaqueTools: [], reason: 'Supervision evidence changed during persistence; reobserve before granting.' }
+      delete s.independentReview
+      this.record(before, s, { action: 'authority_invalidated', source: 'HOST_ENFORCEMENT' })
+      await this.store.write(s)
+      this.states.set(k, s); this.faults.delete(k)
+      for (const wake of this.listeners.get(k) ?? []) wake()
+      throw error
+    }
     this.states.set(k, s)
     this.faults.delete(k)
     for (const wake of this.listeners.get(k) ?? []) wake()
   }
-  async control(c: ExecutionCommand, allowedScope: readonly string[], writer: boolean): Promise<ExecutionView> {
+  async control(c: ExecutionCommand, allowedScope: readonly string[], writer: boolean, context?: ExecutionContext): Promise<ExecutionView> {
     return this.serial(c.sessionId, c.runId, async () => {
       const s = await this.load(c.sessionId, c.runId)
-      if (c.action === 'status') return this.view(s)
+      if (c.historyCursor !== undefined && c.action !== 'status') throw new Error('Decision history pagination is read-only')
+      if (c.action === 'status') {
+        if (c.asOfSeq !== undefined && (!Number.isSafeInteger(c.asOfSeq) || c.asOfSeq < 0 || context === undefined)) throw new Error('Anchored status requires a Host event boundary validator')
+        context?.validate()
+        // No await between event validation, issue projection and authority view.
+        return { ...this.view(s, c.historyCursor), ...context ? { reviewIssues: context.reviewIssues() } : {},
+          ...c.asOfSeq === undefined ? {} : { evidenceAsOfSeq: c.asOfSeq } }
+      }
+      context?.validate()
       if (c.expectedGeneration !== s.generation) throw new Error('stale execution generation; read status and reconsider, never replay a grant blindly')
+      if (c.evidence !== undefined && (typeof c.evidence !== 'string' || !c.evidence.trim() || c.evidence.length > 1024)) throw new Error('Decision evidence must be a bounded nonblank summary')
+      if (c.asOfSeq !== undefined && (!Number.isSafeInteger(c.asOfSeq) || c.asOfSeq < 0)) throw new Error('Invalid decision observation boundary')
+      if (c.judgment !== undefined && !['grant', 'renew'].includes(c.action)) throw new Error('Continue judgment belongs only to grant/renew')
+      if (c.judgment !== undefined && c.asOfSeq !== undefined && c.asOfSeq !== c.judgment.asOfSeq) throw new Error('Conflicting decision observation boundaries')
       const next = { ...s, generation: s.generation + 1, bootId: this.bootId }
       if (c.action === 'record_review') {
         if (!['ACCEPTED', 'REJECTED'].includes(c.verdict ?? '') || !Number.isSafeInteger(c.asOfSeq) || c.asOfSeq! < 0
@@ -169,12 +261,17 @@ export class ExecutionAuthority {
         next.reason = 'Worker completion independently reviewed at the recorded event boundary.'
         next.independentReview = { verdict: c.verdict!, asOfSeq: c.asOfSeq!, evidence: c.evidence, recordedAt: this.now(), source: 'SUPERVISOR_DECLARATION' }
       } else if (c.action === 'pause' || c.action === 'revise') {
+        if (s.review?.status === 'pending') next.review = { id: s.review.id, status: 'rejected' }
         next.mode = c.action === 'pause' ? 'paused' : 'investigating'
         next.expiresAt = 0; next.remainingEffects = 0; next.paths = []; next.opaqueTools = []
         next.reason = c.action === 'pause' ? 'Supervisor paused new execution.' : 'Supervisor requested revision; investigate and submit a new proposal.'
       } else if (c.action === 'grant' || c.action === 'renew') {
         delete next.independentReview
         if (c.action === 'renew' && this.status(s) !== 'GRANTED') throw new Error('renew requires a live grant; expired/restarted/paused work needs a new reviewed grant')
+        if (c.action === 'renew' || s.generation > 0 || c.judgment !== undefined) {
+          if (!validRenewalJudgment(c.judgment) || c.judgment.asOfSeq <= (s.lastRenewal?.asOfSeq ?? -1)) throw new Error('grant/renew requires a fresh structured continue judgment; reobserve before extending or restoring authority')
+          next.lastRenewal = { ...c.judgment, recordedAt: this.now(), source: 'SUPERVISOR_DECLARATION' }
+        }
         const lease = c.leaseMs ?? 600_000
         const count = c.maxEffects ?? 32
         const paths = c.action === 'renew' ? s.paths : c.paths ?? []
@@ -192,20 +289,55 @@ export class ExecutionAuthority {
         Object.assign(next, { mode: 'granted', phase, paths, opaqueTools: opaque, expiresAt: this.now() + lease,
           remainingEffects: count, reason: 'Bounded supervisor phase grant; broader user permissions remain unchanged.' })
       } else throw new Error('unknown execution action')
-      await this.save(next)
-      return this.view(next)
+      this.record(s, next, { action: c.action, source: 'SUPERVISOR_DECLARATION',
+        ...c.asOfSeq === undefined && c.judgment === undefined ? {} : { asOfSeq: c.judgment?.asOfSeq ?? c.asOfSeq! },
+        ...c.evidence === undefined ? {} : { evidence: c.evidence },
+        ...c.judgment === undefined ? {} : { judgment: c.judgment },
+        ...c.action !== 'record_review' ? {} : { verdict: c.verdict! },
+      })
+      await this.save(next, undefined, context?.validate)
+      return { ...this.view(next), ...context ? { reviewIssues: context.reviewIssues() } : {} }
     })
   }
-  /** A proposal withdraws any earlier phase grant before publishing the native question. */
-  async proposal(sessionId: string, runId: string): Promise<number> {
+  /** Persist a proposal identity before asking; a grant remains staged until this proposal is approved. */
+  async proposal(sessionId: string, runId: string, reviewId: string = randomUUID()): Promise<string> {
+    if (!reviewId || reviewId.length > 128) throw new Error('invalid review identity')
     return this.serial(sessionId, runId, async () => {
       const s = await this.load(sessionId, runId)
-      const next: ExecutionState = { ...s, generation: s.generation + 1, mode: 'investigating', bootId: this.bootId,
-        remainingEffects: 0, expiresAt: 0, paths: [], opaqueTools: [], reason: 'Proposal submitted; supervisor grant required.' }
-      // A worker cannot use another proposal to undo an explicit pause/restart/expiry.
-      if (['PAUSED', 'RESTARTED', 'EXPIRED'].includes(this.status(s))) return s.generation
+      const blocked = ['PAUSED', 'RESTARTED', 'EXPIRED'].includes(this.status(s))
+      const next: ExecutionState = { ...s, generation: s.generation + 1,
+        mode: blocked ? 'paused' : 'investigating', bootId: this.bootId,
+        remainingEffects: 0, expiresAt: 0, paths: [], opaqueTools: [],
+        review: { id: reviewId, status: 'pending' }, reason: 'Proposal submitted; supervisor decision and bounded grant required.' }
+      this.record(s, next, { action: 'review_requested', source: 'WORKER_REQUEST' })
       await this.save(next)
-      return next.generation
+      return reviewId
+    })
+  }
+  /** Resolve only this pending proposal, independently of lease revisions. Never undo a later pause or proposal. */
+  async resolveReview(sessionId: string, runId: string, reviewId: string, approved: boolean, signal?: AbortSignal,
+    detail?: { evidence: string; evidenceTruncated?: true; asOfSeq?: number }): Promise<boolean> {
+    return this.serial(sessionId, runId, async () => {
+      const s = await this.load(sessionId, runId)
+      if (s.review?.id !== reviewId || s.review.status !== 'pending') return false
+      const accepted = approved && signal?.aborted !== true && s.mode === 'granted'
+        && s.bootId === this.bootId && s.expiresAt > this.now() && s.remainingEffects > 0
+      const next: ExecutionState = { ...s, generation: s.generation + 1,
+        review: { id: reviewId, status: accepted ? 'approved' : 'rejected' } }
+      if (!accepted) {
+        next.mode = s.mode === 'paused' ? 'paused' : 'investigating'
+        next.paths = []; next.opaqueTools = []; next.expiresAt = 0; next.remainingEffects = 0
+        next.reason = 'Supervisor requested revision; the proposal was rejected, cancelled, or has no valid grant.'
+      }
+      this.record(s, next, { action: accepted ? 'review_approved' : 'review_rejected',
+        source: detail === undefined || signal?.aborted || (approved && !accepted) ? 'HOST_ENFORCEMENT' : 'REVIEW_CHANNEL_DECLARATION',
+        ...detail?.evidence.trim() ? { evidence: detail.evidence.slice(0, 1024) } : {},
+        ...detail !== undefined && detail.evidence.trim() && (detail.evidenceTruncated || detail.evidence.length > 1024) ? { evidenceTruncated: true as const } : {},
+        ...detail?.asOfSeq === undefined ? {} : { asOfSeq: detail.asOfSeq },
+      })
+      await this.save(next, signal)
+      if (signal?.aborted && next.review?.status === 'approved') await this.save(next, signal)
+      return accepted && next.review?.status === 'approved'
     })
   }
   private async changed(k: string, signal: AbortSignal, generation: number): Promise<void> {
@@ -229,6 +361,10 @@ export class ExecutionAuthority {
       await this.changed(k, signal, s.generation)
     }
   }
+  providerPermitted(sessionId: string, runId: string): boolean {
+    const k = key(sessionId, runId); const s = this.states.get(k)
+    return !this.faults.has(k) && s !== undefined && ['INVESTIGATING', 'AWAITING_GRANT', 'GRANTED'].includes(this.status(s))
+  }
   /** Reserves an effect durably before allowing native execution; waits without invoking a provider. */
   async enter(sessionId: string, runId: string, token: symbol, signal: AbortSignal,
     check: (state: ExecutionState) => Promise<boolean>): Promise<boolean> {
@@ -244,6 +380,7 @@ export class ExecutionAuthority {
           if (!await check(s)) {
             const paused: ExecutionState = { ...s, generation: s.generation + 1, mode: 'paused', expiresAt: 0,
               remainingEffects: 0, reason: 'Attempted effect is outside the granted tool/path capability; supervisor revision required.' }
+            this.record(s, paused, { action: 'effect_scope_rejected', source: 'HOST_ENFORCEMENT' })
             await this.save(paused)
             return { generation: paused.generation }
           }
@@ -268,7 +405,7 @@ export class ExecutionAuthority {
     if (p === undefined || this.faults.has(p.key)) return false
     const s = this.states.get(p.key)
     return s !== undefined && s.generation === p.generation && s.mode === 'granted'
-      && s.bootId === this.bootId && s.expiresAt > this.now()
+      && s.bootId === this.bootId && s.expiresAt > this.now() && s.review?.status !== 'pending'
   }
   finish(token: symbol): void { this.active.delete(token); this.permitted.delete(token) }
 }

@@ -1,4 +1,4 @@
-name: Codex DSH Supervisor CI
+name: Codex MCP Harness CI
 
 on:
   push:

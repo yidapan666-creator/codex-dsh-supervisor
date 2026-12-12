@@ -1,7 +1,7 @@
 {
   "name": "codex-dsh-supervisor-workspace",
   "private": true,
-  "description": "Codex DSH Supervisor — a durable supervision bridge for DeepSeek Harness",
+  "description": "Codex MCP Harness — a durable supervision bridge for DeepSeek Harness",
   "license": "MIT",
   "repository": {
     "type": "git",

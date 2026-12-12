@@ -1,6 +1,6 @@
 # Security
 
-Codex DSH Supervisor is experimental software that lets a supervisor drive DeepSeek Harness sessions over MCP. Treat it accordingly: do not run it against untrusted tasks or untrusted Hosts without review. Existing `dsh-gate` identifiers remain compatibility surfaces.
+Codex MCP Harness is experimental software that lets a supervisor drive DeepSeek Harness sessions over MCP. Treat it accordingly: do not run it against untrusted tasks or untrusted Hosts without review. Existing `dsh-gate` identifiers remain compatibility surfaces.
 
 ## Security posture
 

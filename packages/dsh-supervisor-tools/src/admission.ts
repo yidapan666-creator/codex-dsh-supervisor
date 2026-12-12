@@ -1,5 +1,7 @@
+import { currentTurnEnd, terminalHandoffBoundaryError } from '../terminal-boundary.mjs'
 /** Host-owned atomic admission for one supervised DSH task. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
@@ -11,6 +13,7 @@ import {
   type RecoveryTaskPacket,
 } from './recovery.js'
 import type { GitBaselineStore } from './git-baseline.js'
+import { parseRunControl, type RunControlCommand, type RunControlReceipt } from '../run-control-protocol.mjs'
 import { authorizeSupervisorRequest } from './host-auth.js'
 
 export const TASK_ADMISSION_PATH = '/api/dsh-gate.admit'
@@ -74,6 +77,8 @@ export type TaskAdmissionErrorCode =
   | 'PROMPT_REJECTED'
   | 'DURABILITY_UNAVAILABLE'
   | 'INTERNAL'
+  | 'STALE_RUN'
+  | 'CONTROL_REJECTED'
 
 export class TaskAdmissionError extends Error {
   constructor(readonly code: TaskAdmissionErrorCode, message: string) {
@@ -140,7 +145,7 @@ export interface TaskAdmissionRuntime {
         rpcId: string
         payload: {
           sessionId: string
-          mode: 'queue-durable'
+          mode: 'queue-durable' | 'steer'
           content: Array<{ type: 'text'; text: string }>
         }
       }): Promise<{
@@ -158,6 +163,9 @@ export interface TaskAdmissionRuntime {
       }): Promise<{
         result: { ok: true; value: unknown }
           | { ok: false; error: { code: string; message: string } }
+      }>
+      cancel?(request: { rpcId: string; payload: { sessionId: string } }): Promise<{
+        result: { ok: true; value: { accepted: true } } | { ok: false; error: { code: string; message: string } }
       }>
     }
   }
@@ -267,11 +275,12 @@ function acceptedTerminalHandoff(
 ): AcceptedTerminalHandoff | undefined {
   const completionToken = identity.packet.completionToken
   if (typeof completionToken !== 'string') return undefined
-  const turnEnds = events.filter(event => event.type === 'turn/end' && event.seq > identity.seq).reverse()
+  const latestEnd = currentTurnEnd(events, identity.seq)
+  const turnEnds = latestEnd === undefined ? [] : [latestEnd]
   for (const turnEnd of turnEnds) {
     const turn = (turnEnd.data as { turn?: unknown; reason?: { kind?: unknown } }).turn
     const reason = (turnEnd.data as { reason?: { kind?: unknown } }).reason?.kind
-    if (reason === 'interrupted') continue
+    if (reason !== 'completed') return undefined
     const turnStart = events.findLast(event => event.type === 'turn/start' && event.seq < turnEnd.seq
       && (event.data as { turn?: unknown }).turn === turn)
     const fromSeq = turnStart?.seq ?? identity.seq
@@ -302,6 +311,7 @@ function acceptedTerminalHandoff(
       if (handoff.sessionId !== identity.sessionId || handoff.runId !== identity.runId
         || handoff.completionToken !== completionToken
         || (handoff.status !== 'completed' && handoff.status !== 'blocked' && handoff.status !== 'failed')) continue
+      if (terminalHandoffBoundaryError(events, turnEnd, result, handoff.status === 'completed' ? identity.packet.executionReviewContract as string | undefined : undefined)) return undefined
       return { result, turnEnd, status: handoff.status }
     }
   }
@@ -607,7 +617,7 @@ export class HostRecoveryCoordinator {
     for (const [candidateId, candidate] of sessions) {
       if (!isDescendant(candidateId)) continue
       const activation = affiliatedChildActivation(
-        candidate.events as readonly RecoveryEvent[], candidateId, boundary.time, parentRunId,
+        candidate.events as readonly RecoveryEvent[], candidateId, boundary.time, parentRunId, candidate.header.seedLength,
       )
       if (activation === undefined) continue
       const latestStart = candidate.events.findLast(event => event.type === 'turn/start' && event.seq > activation.seq)
@@ -657,17 +667,50 @@ export class TaskAdmissionCoordinator {
     })
   }
 
+  /** Serialize identity validation and native control with every admission to this Root. */
+  async controlRun(input: RunControlCommand): Promise<RunControlReceipt> {
+    const command = parseRunControl(input)
+    return this.exclusive(`session:${command.sessionId}`, async () => {
+      const agent = await this.ensureAttached(command.sessionId, `run-control:${command.runId}`)
+      const identity = packetIdentities(agent.session.events).at(-1)
+      if (agent.session.header.parentSession !== undefined || identity?.sessionId !== command.sessionId
+        || identity.runId !== command.runId) throw new TaskAdmissionError('STALE_RUN', 'Run control requires the exact current Root run')
+      const rpcId = `run-control:${randomUUID()}`
+      // Keep the lock through native async prompt preparation. Another MCP
+      // admission cannot install a new run between this check and its effect.
+      const response = command.action === 'steer'
+        ? await this.runtime.apiProxy.sessions.prompt({ rpcId, payload: {
+          sessionId: command.sessionId, mode: 'steer', content: [{ type: 'text', text: command.message }],
+        } })
+        : await this.runtime.apiProxy.sessions.cancel?.({ rpcId, payload: { sessionId: command.sessionId } })
+      if (response?.result.ok !== true || response.result.value.accepted !== true) {
+        throw new TaskAdmissionError('CONTROL_REJECTED', 'Native run control unavailable or rejected; reconcile before retrying')
+      }
+      return { schemaVersion: 1, accepted: true, sessionId: command.sessionId, runId: command.runId, action: command.action }
+    })
+  }
+
   /** Hold admission closed while recording a supervisor declaration against a settled, exact boundary. */
-  async recordTerminalReview<T>(sessionId: string, runId: string, asOfSeq: number | undefined, record: () => Promise<T>): Promise<T> {
+  async recordTerminalReview<T>(sessionId: string, runId: string, asOfSeq: number | undefined, record: (validate: () => void) => Promise<T>): Promise<T> {
     return this.exclusive(`session:${sessionId}`, async () => {
       const sessions = await this.recovery.snapshot()
-      const root = sessions.get(sessionId)
-      const identity = root === undefined ? undefined : packetIdentities(root.events).at(-1)
-      if (root === undefined || identity?.runId !== runId || root.events.at(-1)?.seq !== asOfSeq
-        || this.unsettledRunTree(sessionId, sessions) !== undefined
-        || acceptedTerminalHandoff(root.events, identity)?.status !== 'completed'
-        || acceptedTerminalHandoff(root.events, identity)?.turnEnd.seq !== root.events.findLast(e => e.type === 'turn/end')?.seq) throw new Error('Independent review requires the exact settled run-tree boundary')
-      return record()
+      const validate = () => {
+        // Cold snapshots cannot execute. Overlay current residents at the final
+        // publication boundary to catch resumed or newly-created child work.
+        const current = new Map(sessions)
+        for (const agent of this.runtime.agents.list()) current.set(agent.session.header.id, {
+          header: agent.session.header, events: agent.session.events, status: agent.status,
+          pending: agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0, resident: agent,
+        })
+        const root = current.get(sessionId)
+        const identity = root === undefined ? undefined : packetIdentities(root.events).at(-1)
+        if (root === undefined || identity?.runId !== runId || root.events.at(-1)?.seq !== asOfSeq
+          || this.unsettledRunTree(sessionId, current) !== undefined
+          || acceptedTerminalHandoff(root.events, identity)?.status !== 'completed'
+          || acceptedTerminalHandoff(root.events, identity)?.turnEnd.seq !== root.events.findLast(e => e.type === 'turn/end')?.seq) throw new Error('Independent review requires the exact settled run-tree boundary')
+      }
+      validate()
+      return record(validate)
     })
   }
 
@@ -969,7 +1012,7 @@ export class TaskAdmissionCoordinator {
     for (const [id, candidate] of sessions) {
       if (!isDescendant(id)) continue
       const activation = affiliatedChildActivation(
-        candidate.events as readonly RecoveryEvent[], id, boundary.time, latest.runId,
+        candidate.events as readonly RecoveryEvent[], id, boundary.time, latest.runId, candidate.header.seedLength,
       )
       if (activation === undefined) continue
       const childTerminal = candidate.events.findLast(event => event.type === 'turn/end' && event.seq > activation.seq)

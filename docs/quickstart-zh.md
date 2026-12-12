@@ -1,6 +1,6 @@
-# Codex DSH Supervisor 中文快速上手
+# Codex MCP Harness 中文快速上手
 
-公开产品和 GitHub 仓库名称是 **Codex DSH Supervisor**。已经发布的 npm 包、
+公开产品名称是 **Codex MCP Harness**（原 Codex DSH Supervisor）：Codex 负责工程方向和监督，DSH 负责执行。GitHub 仓库暂保留 `yidapan666-creator/codex-dsh-supervisor`，下载地址不变。已经发布的 npm 包、
 CLI 命令、MCP/插件包名、协议端点和状态目录继续使用 `dsh-gate`，以保证现有
 安装与会话不被改名破坏。
 
@@ -39,7 +39,7 @@ CLI，就继续使用 `npx @yidapan666/dsh-gate upgrade|uninstall`。
 
 ## 你有哪两个选项
 
-DSH 原生有四种 preset，但 Codex DSH Supervisor 的严格监督链路只开放两种：
+DSH 原生有四种 preset，但 Codex MCP Harness 的严格监督链路只开放两种：
 
 | 用户名称 | MCP 参数 | 适合什么任务 | 建议 |
 | --- | --- | --- | --- |

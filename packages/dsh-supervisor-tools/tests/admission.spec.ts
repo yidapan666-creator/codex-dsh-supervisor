@@ -332,6 +332,43 @@ describe('Host task admission', () => {
     expect(records).toBe(1)
   })
 
+  it('later tool activity invalidates Host completion for both independent review and next admission', async () => {
+    const h = harness()
+    const now = Date.now()
+    h.events.push({ type: 'user/message', seq: 0, time: now, data: { content: [{ type: 'text', text: request().prompt }] } })
+    const final = terminalHandoffEvents(1, { resultTime: now + 20 })
+    h.events.push(...final.slice(0, -1),
+      { type: 'tool/call', seq: 4, time: now + 22, data: { name: 'supervisor_progress', callId: 'late', arguments: '{}' } },
+      { ...final.at(-1)!, seq: 5, time: now + 23 })
+    let records = 0
+    await expect(h.coordinator.recordTerminalReview('s1', firstRunId, 5, async () => { records++ })).rejects.toThrow('settled')
+    await expect(h.coordinator.admit(nextRequest())).rejects.toMatchObject({ code: 'SESSION_BUSY' })
+    expect(records).toBe(0); expect(h.calls.prompt).toBe(0); expect(h.calls.selectModel).toBe(0)
+    h.events.push(...terminalHandoffEvents(6, { turn: 2, resultTime: now + 30 }))
+    await h.coordinator.recordTerminalReview('s1', firstRunId, 9, async () => { records++ })
+    expect(records).toBe(1)
+  })
+
+  it.each(['copied-root', 'child-packet'])('Host recovery refuses incomplete child despite %s text', async kind => {
+    const h = harness()
+    const now = Date.now()
+    h.events.push({ type: 'user/message', seq: 0, time: now, data: { content: [{ type: 'text', text: request().prompt }] } },
+      { type: 'turn/start', seq: 1, time: now + 1, data: { turn: 1 } },
+      { type: 'turn/end', seq: 2, time: now + 20, data: { turn: 1, reason: { kind: 'interrupted' } } })
+    const root = h.runtime.agents.list()[0]!.session
+    const text = kind === 'copied-root' ? request().prompt : request(secondRunId).prompt.replaceAll('s1', 'child')
+    const child = { header: { id: 'child', parentSession: 's1' }, events: [
+      { type: 'user/message', seq: 0, time: now + 2, data: { content: [{ type: 'text', text }] } },
+      { type: 'turn/start', seq: 1, time: now + 3, data: { turn: 1 } },
+    ] }
+    h.runtime.sessionPersistence = persistenceFrom(() => [root, child])
+    const recovery = new HostRecoveryCoordinator(h.runtime)
+    await expect(recovery.capsule('s1', firstRunId)).rejects.toMatchObject({ code: 'SESSION_BUSY' })
+    child.events.push({ type: 'turn/end', seq: 2, time: now + 21, data: { turn: 1, reason: { kind: 'completed' } } } as never)
+    expect((await recovery.capsule('s1', firstRunId)).runTree.sessions.map(s => s.sessionId)).toContain('child')
+    expect(h.calls.prompt).toBe(0); expect(h.calls.selectModel).toBe(0)
+  })
+
   it('records review only against a current settled completed boundary, never a bare turn end', async () => {
     const h = harness({ seed: [inboxEvent(0)] })
     let records = 0
@@ -823,4 +860,94 @@ describe('Host task admission', () => {
     })
     expect(test.calls).toMatchObject({ prompt: 1, flush: 1 })
   })
+})
+
+it.each(['later-bare-turn', 'failed-handoff-turn'])('Host refuses terminal evidence after %s', async kind => {
+  const h = harness()
+  const now = Date.now()
+  h.events.push({ type: 'user/message', seq: 0, time: now, data: { content: [{ type: 'text', text: request().prompt }] } })
+  const terminal = terminalHandoffEvents(1, { resultTime: now + 20 })
+  if (kind === 'failed-handoff-turn') terminal[3]!.data = { turn: 1, reason: { kind: 'error', error: { message: 'Synthetic worker error.', code: 'UNKNOWN' } } }
+  h.events.push(...terminal)
+  if (kind === 'later-bare-turn') h.events.push(
+    { type: 'turn/start', seq: 5, time: now + 30, data: { turn: 2 } },
+    { type: 'turn/end', seq: 6, time: now + 31, data: { turn: 2, reason: { kind: 'completed' } } })
+  const { deriveObservation } = await import('../../mcp-server/src/fold.js')
+  const observed = deriveObservation({ hostInstanceId: 'fixture', events: h.events, workerState: 'IDLE' } as never)
+  expect(observed.status).toBe('FAILED')
+  if (kind === 'failed-handoff-turn') {
+    let accepted = false
+    await expect(h.coordinator.recordTerminalReview('s1', firstRunId, 4, async () => { accepted = true })).rejects.toThrow('settled')
+    expect(accepted).toBe(false)
+  }
+  await expect(h.coordinator.admit(nextRequest())).rejects.toMatchObject({ code: 'SESSION_BUSY' })
+  expect(h.calls.prompt).toBe(0)
+})
+
+function controlHarness() {
+  const h = harness()
+  const now = Date.now()
+  h.events.push({ type: 'user/message', seq: 0, time: now, data: { content: [{ type: 'text', text: request().prompt }] } }, ...terminalHandoffEvents(1, { resultTime: now + 20 }))
+  const prompt = h.runtime.apiProxy.sessions.prompt
+  const calls: string[] = []
+  h.runtime.apiProxy.sessions.prompt = async input => {
+    if (input.payload.mode === 'steer') { calls.push('steer'); return { result: { ok: true, value: { accepted: true } } } }
+    return prompt(input)
+  }
+  h.runtime.apiProxy.sessions.cancel = async () => { calls.push('cancel'); return { result: { ok: true, value: { accepted: true } } } }
+  return { ...h, controlCalls: calls }
+}
+const controlCommand = (action: 'steer' | 'cancel', runId = firstRunId) => ({ schemaVersion: 1 as const, sessionId: 's1', runId,
+  ...action === 'steer' ? { action, message: 'Correct this run only.' } : { action } })
+const barrier = () => { let release!: () => void; const promise = new Promise<void>(r => { release = r }); return { promise, release } }
+
+it.each(['steer', 'cancel'] as const)('Host %s rejects an old run after admission and never calls the native operation', async action => {
+  const h = controlHarness()
+  await h.coordinator.admit(nextRequest())
+  await expect(h.coordinator.controlRun(controlCommand(action))).rejects.toMatchObject({ code: 'STALE_RUN' })
+  expect(h.controlCalls).toEqual([])
+  expect(await h.coordinator.controlRun(controlCommand(action, nextRequest().runId))).toMatchObject({ accepted: true, action, runId: nextRequest().runId })
+  expect(h.controlCalls).toEqual([action])
+})
+
+it.each(['steer', 'cancel'] as const)('Host %s keeps new admission outside its native async operation', async action => {
+  const h = controlHarness(); const entered = barrier(); const release = barrier()
+  const effect = async () => { entered.release(); await release.promise; h.controlCalls.push(action); return { result: { ok: true as const, value: { accepted: true as const } } } }
+  if (action === 'steer') {
+    const prompt = h.runtime.apiProxy.sessions.prompt
+    h.runtime.apiProxy.sessions.prompt = input => input.payload.mode === 'steer' ? effect() : prompt(input)
+  } else h.runtime.apiProxy.sessions.cancel = effect
+  const control = h.coordinator.controlRun(controlCommand(action)); await entered.promise
+  let admitted = false
+  const admission = h.coordinator.admit(nextRequest()).then(value => { admitted = true; return value })
+  try {
+    await new Promise(r => setTimeout(r, 10))
+    expect(admitted).toBe(false); expect(h.calls.selectModel).toBe(0)
+  } finally { release.release() }
+  expect(await control).toMatchObject({ accepted: true, runId: firstRunId })
+  expect(await admission).toMatchObject({ runId: nextRequest().runId })
+})
+
+it.each(['steer', 'cancel'] as const)('Host %s queued behind admission checks identity after acquiring the lock', async action => {
+  const h = controlHarness(); const entered = barrier(); const release = barrier()
+  const prompt = h.runtime.apiProxy.sessions.prompt
+  h.runtime.apiProxy.sessions.prompt = async input => {
+    if (input.payload.mode === 'queue-durable') { entered.release(); await release.promise }
+    return prompt(input)
+  }
+  const admission = h.coordinator.admit(nextRequest()); await entered.promise
+  const control = h.coordinator.controlRun(controlCommand(action)).then(value => ({ value }), error => ({ error }))
+  release.release(); await admission
+  expect(await control).toMatchObject({ error: { code: 'STALE_RUN' } })
+  expect(h.controlCalls).toEqual([])
+})
+
+it('run control rejects child ownership and unavailable native cancellation', async () => {
+  const h = controlHarness()
+  h.runtime.agents.list()[0]!.session.header.parentSession = 'owner'
+  await expect(h.coordinator.controlRun(controlCommand('steer'))).rejects.toMatchObject({ code: 'STALE_RUN' })
+  delete h.runtime.agents.list()[0]!.session.header.parentSession
+  delete h.runtime.apiProxy.sessions.cancel
+  await expect(h.coordinator.controlRun(controlCommand('cancel'))).rejects.toMatchObject({ code: 'CONTROL_REJECTED' })
+  expect(h.controlCalls).toEqual([])
 })

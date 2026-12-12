@@ -1,12 +1,16 @@
+import { usageSample, meteredCompactions } from '../token-usage.mjs'
+import { installProviderDispatchBoundary, type DispatchRuntime, type DispatchGuard, type DispatchRequest } from './provider-dispatch.js'
+import { reviewIssuesFromEvents } from './review-issues.js'
 /** DSH tools that make an external supervisor handoff explicit and durable. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { renderPrompt, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { ExecutionAuthority, FileExecutionStore, EXECUTION_CONTRACT, effectCovered, registerExecutionRoute } from './execution-authority.js'
+import { registerRunControlRoute } from './run-control.js'
 import { admitArtifacts } from './artifacts.js'
 import { finalReviewError, reviewEvidenceError, type ReviewEvidence } from './review-evidence.js'
 import { allowedDuringReview, awaitSupervisorReview, reviewCheckpointPending, type ReviewQuestionChannel } from './review-checkpoint.js'
@@ -77,7 +81,7 @@ export const DSH_GATE_PLUGIN_VERSION = EXPECTED_GATE_PLUGIN_VERSION
 export const DSH_GATE_CAPABILITIES = EXPECTED_GATE_CAPABILITIES
 export const inject = [
   'tools', 'systemPrompt', 'tokenMeter', 'agents', 'sessions', 'sessionPersistence', 'apiProxy', 'webServer',
-  'sandboxPolicy', 'approval', 'userQuestions',
+  'sandboxPolicy', 'approval', 'userQuestions', 'llm',
 ]
 
 export interface Config {
@@ -431,6 +435,7 @@ interface RuntimeRequestHeader {
 }
 
 interface SupervisorRuntimeContext {
+  llm?: DispatchRuntime
   sessions: { list(): RuntimeSession[]; flush(session: RuntimeSession): Promise<boolean> }
   agents: { list(): RuntimeAgent[] }
   sessionPersistence: {
@@ -438,6 +443,7 @@ interface SupervisorRuntimeContext {
     inspect(id: string): Promise<{ meta: RuntimeSessionHeader; events: readonly RuntimeEvent[] }>
   }
   tokenMeter: {
+    estimateMessage?(message: unknown): number
     measure(session: RuntimeSession, requestHeader?: RuntimeRequestHeader): { totalTokens: number }
   }
   on(name: 'session/event', listener: (session: RuntimeSession, event: RuntimeEvent) => void): void
@@ -596,33 +602,6 @@ export interface TokenBudgetStateReceipt extends TokenBudgetState {
   overshootBound: 'IN_FLIGHT_MODEL_RESPONSES'
 }
 
-function tokenNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
-}
-
-function usageSample(event: { type: string; data: unknown }): { key: string; buckets: TokenBuckets } | undefined {
-  const data = event.data as { turn?: unknown; step?: unknown; chunk?: unknown; usage?: unknown }
-  if (typeof data.turn !== 'number' || typeof data.step !== 'number') return undefined
-  const usage = event.type === 'assistant/chunk'
-    && typeof data.chunk === 'object' && data.chunk !== null
-    && (data.chunk as { type?: unknown }).type === 'usage'
-    ? (data.chunk as { usage?: unknown }).usage
-    : event.type === 'assistant/message' ? data.usage : undefined
-  if (typeof usage !== 'object' || usage === null) return undefined
-  const value = usage as Record<string, unknown>
-  const uncachedInputTokens = tokenNumber(value.inputTokens)
-  const outputTokens = tokenNumber(value.outputTokens)
-  if (uncachedInputTokens === undefined || outputTokens === undefined) return undefined
-  return {
-    key: `${String(data.turn)}:${String(data.step)}`,
-    buckets: {
-      uncachedInputTokens,
-      outputTokens,
-      cacheReadTokens: tokenNumber(value.cacheReadTokens) ?? 0,
-      cacheWriteTokens: tokenNumber(value.cacheWriteTokens) ?? 0,
-    },
-  }
-}
 
 function ownTaskBoundaries(session: RuntimeSession): TaskIdentityBoundary[] {
   const ownStart = session.header.seedLength ?? 0
@@ -649,8 +628,7 @@ function eventWithinRunWindow(
  * Root sessions join at their own task packet. Descendants join when their own
  * suffix first accepts work during that root packet's time window. Fork seeds
  * are excluded by `seedLength`, so inherited parent usage is never counted.
- * A descendant with its own supervised task packet forms a nested run root and
- * is deliberately excluded from the outer run.
+ * Child prompt text cannot create a new run owner or detach durable parent lineage.
  */
 function runAffiliationBoundary(
   session: RuntimeSession,
@@ -668,24 +646,6 @@ function runAffiliationBoundary(
   if (session.header.id === root.header.id) return rootBoundary.boundarySeq
 
   const nextRootBoundary = rootBoundaries[rootIndex + 1]
-  const nested = ownTaskBoundaries(session).find(boundary => eventWithinRunWindow(
-    {
-      type: 'user/message',
-      seq: boundary.boundarySeq,
-      data: null,
-      ...boundary.boundaryTime === undefined ? {} : { time: boundary.boundaryTime },
-    },
-    rootBoundary.boundaryTime,
-    nextRootBoundary?.boundaryTime,
-  ))
-  if (nested !== undefined) {
-    return nested.identity.schemaVersion === 2
-      && nested.identity.sessionId === session.header.id
-      && nested.identity.runId === runId
-      ? nested.boundarySeq
-      : undefined
-  }
-
   const ownStart = session.header.seedLength ?? 0
   return session.events.find(event => event.seq >= ownStart
     && event.type === 'user/message'
@@ -696,9 +656,17 @@ function ownRunTokens(session: RuntimeSession, root: RuntimeSession, runId: stri
   const affiliationBoundary = runAffiliationBoundary(session, root, runId)
   if (affiliationBoundary === undefined) return undefined
   const fromSeq = Math.max(affiliationBoundary + 1, session.header.seedLength ?? 0)
+  const boundaries = ownTaskBoundaries(root)
+  const nextBoundary = boundaries[boundaries.findIndex(b => b.identity.runId === runId) + 1]
   const samples = new Map<string, TokenBuckets>()
+  const metered = meteredCompactions(session.events)
   for (const event of session.events) {
     if (event.seq < fromSeq) continue
+    if (event.type === 'dsh-gate/aux-usage') {
+      if ((event.data as { runId?: string }).runId !== runId) continue
+    } else if (nextBoundary !== undefined && (session.header.id === root.header.id
+      ? event.seq >= nextBoundary.boundarySeq : !eventWithinRunWindow(event, undefined, nextBoundary.boundaryTime))) continue
+    if (event.type === 'compaction/summary' && metered.has(String((event.data as { compactionId?: string }).compactionId))) continue
     const sample = usageSample(event)
     if (sample !== undefined) samples.set(sample.key, sample.buckets)
   }
@@ -854,6 +822,7 @@ export async function tokenBudgetStateForRun(
   }
   const root = await budgetRootSession(ctx, request.sessionId)
   if (root === undefined) throw new Error(`DSH session not found: ${request.sessionId}`)
+  if (root.header.parentSession !== undefined) throw new Error('Budget authority belongs to the durable Root, not a child prompt')
   const boundary = ownTaskBoundaries(root).findLast(candidate => candidate.identity.schemaVersion === 2
     && candidate.identity.sessionId === request.sessionId
     && candidate.identity.runId === request.runId)
@@ -941,13 +910,14 @@ function requestBudgetKey(sessionId: string, turn: number, step: number): string
 function reservedTokens(reservations: readonly DurableBudgetReservation[], except?: string): number {
   let total = 0
   for (const reservation of reservations) {
-    const key = requestBudgetKey(reservation.requestSessionId, reservation.turn, reservation.step)
+    const key = reservation.auxiliaryId === undefined ? requestBudgetKey(reservation.requestSessionId, reservation.turn, reservation.step) : `aux:${reservation.auxiliaryId}`
     if (key !== except) total += reservation.inputTokens + reservation.outputTokens
   }
   return total
 }
 
 function durableReservationId(reservation: DurableBudgetReservation): string {
+  if (reservation.auxiliaryId !== undefined) return `${runBudgetKey(reservation.rootSessionId, reservation.runId)}\u0000aux:${reservation.auxiliaryId}`
   return `${runBudgetKey(reservation.rootSessionId, reservation.runId)}\u0000${requestBudgetKey(
     reservation.requestSessionId, reservation.turn, reservation.step,
   )}`
@@ -957,6 +927,14 @@ function durableReservationStatus(
   events: readonly RuntimeEvent[],
   reservation: DurableBudgetReservation,
 ): 'ambiguous' | 'never_dispatched' | 'settled' {
+  if (reservation.auxiliaryId !== undefined) {
+    // No durable usage checkpoint means unknown provider effect. Never infer
+    // settlement from a surrounding agent step/turn or a missing start marker.
+    return events.some(e => e.type === 'dsh-gate/aux-usage'
+      && (e.data as { requestId?: string; settled?: boolean }).requestId === reservation.auxiliaryId
+      && (e.data as { settled?: boolean }).settled === true
+      && usageSample(e) !== undefined) ? 'settled' : 'ambiguous'
+  }
   const startIndex = events.findIndex(event => event.type === 'step/start'
     && (event.data as { turn?: unknown; step?: unknown }).turn === reservation.turn
     && (event.data as { turn?: unknown; step?: unknown }).step === reservation.step)
@@ -988,6 +966,7 @@ async function reconcileDurableReservations(
       continue
     }
     if (!durableIds.has(reservation.requestSessionId)) {
+      if (reservation.auxiliaryId !== undefined) { retained.push(reservation); continue }
       await ledger.settle(reservation)
       continue
     }
@@ -1038,8 +1017,8 @@ function budgetIdentityForSession(
 ): TaskIdentity | undefined {
   const headers = new Map(sessions.map(candidate => [candidate.header.id, candidate.header]))
   const candidates = sessions.flatMap((root) => {
-    if (!isDescendantOf(session.header, root.header.id, headers)) return []
-    const boundary = latestTaskIdentityBoundary(root.events)
+    if (root.header.parentSession !== undefined || !isDescendantOf(session.header, root.header.id, headers)) return []
+    const boundary = ownTaskBoundaries(root).at(-1)
     if (boundary?.identity.schemaVersion !== 2
       || boundary.identity.sessionId !== root.header.id
       || boundary.identity.runId === undefined
@@ -1137,7 +1116,21 @@ export function supervisorProgressDecision(
   const previous = calls.at(-2)
   if (previous === undefined) return { accepted: true }
   if (sameProgress(previous.args, args)) return { accepted: false, reason: 'duplicate' }
-  if (!args.needsSupervisor && args.decision === undefined
+  // A plan delta or a downgrade must not disappear in the ordinary milestone throttle.
+  const review = args.reviewEvidence && latestTaskIdentity(events)?.executionReviewContract === EXECUTION_CONTRACT
+    ? args.reviewEvidence : undefined
+  const changedPlan = review && (review.planChanges.length > 0 || review.omitted.planChanges > 0)
+  const downgrade = review?.criteria.some(c => {
+    if (c.status === 'met') return false
+    for (let i = calls.length - 2; i >= 0; i--) {
+      const claims = calls[i]?.args?.reviewEvidence?.criteria
+      if (!Array.isArray(claims)) continue
+      const prior = claims.find(old => old?.workstreamId === c.workstreamId && old.doneWhenIndex === c.doneWhenIndex)
+      if (prior) return prior.status === 'met'
+    }
+    return false
+  })
+  if (!changedPlan && !downgrade && !args.needsSupervisor && args.decision === undefined
     && args.riskLevel !== 'high' && args.riskLevel !== 'critical'
     && typeof previous.time === 'number' && now - previous.time < SUPERVISOR_PROGRESS_MIN_INTERVAL_MS) {
     return { accepted: false, reason: 'rate_limited' }
@@ -1270,7 +1263,7 @@ export function installTokenBudgetGuards(
     maxReservedOutputTokensPerRequest?: number
     reservationLedger?: BudgetReservationLedger
   } = {},
-): void {
+): DispatchGuard {
   const maxReservedOutputTokensPerRequest = options.maxReservedOutputTokensPerRequest ?? 8_192
   const reservationLedger = options.reservationLedger ?? new FileBudgetReservationLedger()
   const durableUsageCache = new Map<string, { revision: string; session: RuntimeSession }>()
@@ -1298,7 +1291,7 @@ export function installTokenBudgetGuards(
     try {
       if (!await runtime.sessions.flush(session)) return
       const durable = await reservationLedger.list(packet.sessionId, packet.runId)
-      const matches = durable.filter(reservation => reservation.requestSessionId === session.header.id
+      const matches = durable.filter(reservation => reservation.auxiliaryId === undefined && reservation.requestSessionId === session.header.id
         && reservation.turn === data.turn
         && (typeof data.step !== 'number' || reservation.step === data.step))
       for (const reservation of matches) {
@@ -1416,7 +1409,7 @@ export function installTokenBudgetGuards(
             runtime, reservationLedger, rootId, runId, activeReservations,
           )
           const existing = runReservations.find(reservation =>
-            requestBudgetKey(reservation.requestSessionId, reservation.turn, reservation.step) === requestKey)
+            reservation.auxiliaryId === undefined && requestBudgetKey(reservation.requestSessionId, reservation.turn, reservation.step) === requestKey)
           const otherReserved = reservedTokens(runReservations, requestKey)
           const actualRemaining = state.remainingTokens
           if (state.exhausted) {
@@ -1431,6 +1424,9 @@ export function installTokenBudgetGuards(
           }
           const available = actualRemaining - otherReserved
           if (available <= inputTokens) {
+            if (runReservations.some(r => r.auxiliaryId !== undefined && !activeReservations.has(durableReservationId(r)))) {
+              throw new Error('Unsettled auxiliary provider usage requires reconciliation')
+            }
             return {
               kind: 'wait' as const,
               generation: reservationGenerations.get(runKey) ?? 0,
@@ -1479,6 +1475,131 @@ export function installTokenBudgetGuards(
       return proposed
     }
   })
+
+  // Auxiliary calls can run inside the ordinary request's middleware. Waiting
+  // for that parent reservation would deadlock, so insufficient shared allowance
+  // rejects before dispatch. Unknown provider outcomes retain their reservation.
+  return (request, dispatch, auxiliary) => (async function* () {
+    if (!auxiliary) { yield* dispatch(); return }
+    const session = runtime.sessions.list().find(s => s.header.id === request.sessionId)
+    const packet = session === undefined ? undefined : budgetIdentityForSession(session, runtime.sessions.list())
+    if (packet?.schemaVersion !== 2 || packet.runId === undefined || packet.tokenBudget === undefined) {
+      yield* dispatch(); return
+    }
+    const { sessionId: rootId, runId, tokenBudget } = packet
+    const runKey = runBudgetKey(rootId, runId)
+    let reservation: DurableBudgetReservation | undefined
+    let invoked = false
+    let latestUsage: unknown
+    let completed = false
+    let terminalUsage = false
+    const requestId = randomUUID()
+    const append = (session as RuntimeSession & { append?: (type: string, data: unknown) => unknown }).append?.bind(session)
+    const compactionId = request.purpose === 'compaction'
+      ? (session!.events.findLast(e => e.type === 'compaction/start')?.data as { compactionId?: string } | undefined)?.compactionId
+      : undefined
+    const checkpoint = async (settled: boolean) => {
+      if (latestUsage === undefined) return
+      append!('dsh-gate/aux-usage', {
+        schemaVersion: 1, rootSessionId: rootId, runId, requestId,
+        ...compactionId === undefined ? {} : { compactionId }, usage: latestUsage, settled,
+      })
+      if (!await runtime.sessions.flush(session!)) throw new Error('auxiliary usage checkpoint failed')
+    }
+    try {
+      if (append === undefined || runtime.tokenMeter.estimateMessage === undefined || !Array.isArray(request.messages)) {
+        throw new Error('auxiliary request metering unavailable')
+      }
+      const header: RuntimeRequestHeader = {
+        config: { provider: String(request.provider), model: String(request.model) },
+        ...typeof request.system === 'string' ? { system: request.system } : {},
+        ...Array.isArray(request.tools) ? { tools: request.tools as PromptAssembly['tools'] } : {},
+      }
+      // Reuse the native meter on an empty surface for header pricing, then
+      // price the actual auxiliary messages rather than the session transcript.
+      const inputTokens = Math.ceil(runtime.tokenMeter.measure({ header: session!.header, events: [] }, header).totalTokens
+        + request.messages.reduce((total: number, message: unknown) => total + runtime.tokenMeter.estimateMessage!(message), 0))
+      if (!Number.isSafeInteger(inputTokens) || inputTokens < 0) throw new Error('invalid auxiliary token estimate')
+      reservation = await withKeyedLock(locks, runKey, async () => {
+        const state = await durableTokenBudgetState(runtime, rootId, runId, tokenBudget, durableUsageCache)
+        if (state.exhausted) throw new Error(budgetReason(state))
+        const reserved = await reconcileDurableReservations(runtime, reservationLedger, rootId, runId, activeReservations)
+        const available = state.remainingTokens - reservedTokens(reserved)
+        if (available <= inputTokens) throw new Error(`${BUDGET_REQUEST_REASON};runId=${runId};remaining=${state.remainingTokens};available=${available};requiredInput=${inputTokens}`)
+        const requested = typeof request.maxTokens === 'number' ? Math.floor(request.maxTokens) : maxReservedOutputTokensPerRequest
+        if (!Number.isSafeInteger(requested) || requested < 1) throw new Error('invalid auxiliary output allowance')
+        const value: DurableBudgetReservation = { schemaVersion: 1, rootSessionId: rootId, runId,
+          requestSessionId: session!.header.id, turn: 1, step: 1, auxiliaryId: requestId, inputTokens,
+          outputTokens: Math.min(requested, maxReservedOutputTokensPerRequest, available - inputTokens), createdAt: Date.now() }
+        await reservationLedger.reserve(value)
+        activeReservations.add(durableReservationId(value))
+        return value
+      })
+      append!('dsh-gate/aux-request', { schemaVersion: 1, rootSessionId: rootId, runId, requestId,
+        purpose: request.purpose === 'compaction' || request.purpose === 'session-title' ? request.purpose : 'auxiliary',
+        inputTokens, maxTokens: reservation.outputTokens })
+      if (!await runtime.sessions.flush(session!)) throw new Error('auxiliary request checkpoint failed')
+      request.signal?.throwIfAborted()
+      const current = budgetIdentityForSession(session!, runtime.sessions.list())
+      if (current?.sessionId !== rootId || current.runId !== runId) throw new Error('Auxiliary request belongs to a superseded run')
+      const state = liveTokenBudgetState(runtime.sessions.list(), rootId, runId, tokenBudget)
+      if (state.exhausted) throw new Error(budgetReason(state))
+      const bounded = { ...request, maxTokens: reservation.outputTokens }
+      if (Object.isFrozen(request)) Object.freeze(bounded)
+      const stream = dispatch(bounded)
+      invoked = true
+      for await (const chunk of stream) {
+        const value = chunk as { type?: string; usage?: unknown; reason?: { kind?: string } }
+        if (value?.type === 'finish') terminalUsage = ['stop', 'tool-calls', 'max-tokens'].includes(value.reason?.kind ?? '')
+        if (value?.type === 'usage' && usageSample({ type: 'dsh-gate/aux-usage', data: { requestId, usage: value.usage } }) !== undefined) {
+          const sample = usageSample({ type: 'dsh-gate/aux-usage', data: { requestId, usage: value.usage } })!
+          latestUsage = { inputTokens: sample.buckets.uncachedInputTokens, outputTokens: sample.buckets.outputTokens,
+            cacheReadTokens: sample.buckets.cacheReadTokens, cacheWriteTokens: sample.buckets.cacheWriteTokens }
+          await checkpoint(false)
+          const updated = liveTokenBudgetState(runtime.sessions.list(), rootId, runId, tokenBudget)
+          if (updated.exhausted) cancelRun(runtime, rootId, runId, budgetReason(updated))
+        }
+        yield chunk
+      }
+      completed = terminalUsage && latestUsage !== undefined
+      if (!completed) throw new Error('Auxiliary provider returned incomplete usage; reconciliation required')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'auxiliary accounting failed'
+      const reason = message.startsWith('dsh-gate:token-budget-') ? message : `${BUDGET_ACCOUNTING_REASON};runId=${runId}`
+      cancelRun(runtime, rootId, runId, reason)
+      throw new Error(reason)
+    } finally {
+      if (reservation !== undefined) {
+        try {
+          await withKeyedLock(locks, runKey, async () => {
+            if (completed && latestUsage !== undefined) await checkpoint(true)
+            if (!invoked || (completed && latestUsage !== undefined)) await reservationLedger.settle(reservation!)
+          })
+        } catch {
+          const reason = `${BUDGET_ACCOUNTING_REASON};runId=${runId}`
+          cancelRun(runtime, rootId, runId, reason)
+          throw new Error(reason)
+        } finally {
+          activeReservations.delete(durableReservationId(reservation))
+          notifyReservationChange(runKey)
+        }
+      }
+    }
+  })()
+}
+
+/** Reuse durable Root lineage so continuation cannot erase unresolved reports. */
+export function rootReviewIssues(root: RuntimeSession) {
+  const boundaries = ownTaskBoundaries(root)
+  const identity = boundaries.at(-1)?.identity
+  const ids = new Set<string>()
+  let id: unknown = identity?.runId
+  while (typeof id === 'string' && !ids.has(id)) {
+    const boundary = boundaries.find(b => b.identity.runId === id)
+    if (boundary === undefined) break
+    ids.add(id); id = boundary.identity.parentRunId
+  }
+  return reviewIssuesFromEvents(root.events, root.header.id, ids)
 }
 
 /** Runs in the native monotonic guard, including nested PTC dispatches. */
@@ -1589,6 +1710,9 @@ export function installExecutionAuthority(runtime: SupervisorRuntimeContext, aut
       async state => {
         if (session?.header.cwd === undefined || scope.root.header.cwd === undefined) return false
         if (await realpath(session.header.cwd) !== await realpath(scope.root.header.cwd)) return false
+        // Native send_message queues new work, so it consumes the current grant.
+        // Native subagent ownership checks still run; child effects retain the same scope.
+        if (execution.name === 'send_message') return scope.root.header.id === session.header.id
         return effectCovered(state, scope.root.header.cwd, execution.name, execution.arguments)
       })
     if (!admitted) return { kind: 'deny', reason: 'Execution is outside the current phase grant or requires revision. Investigate and submit supervisor_review; do not retry the effect.' }
@@ -1597,9 +1721,61 @@ export function installExecutionAuthority(runtime: SupervisorRuntimeContext, aut
   runtime.on('tools/result', execution => authority.finish(execution.token))
   runtime.on('agent/request', async ({ agent, signal }, next) => {
     await attachExecutionParents(runtime, agent.session)
+    providerOrigin(runtime, agent.session, signal)
     const scope = executionRoot(runtime.sessions.list(), agent.session)
     if (scope !== undefined) await authority.waitProvider(scope.root.header.id, scope.identity.runId!, signal)
     return next()
+  })
+}
+
+// A native turn's signal stays bound to its original run across async request
+// preparation. A newer task marker must not lend its authority to old input.
+const providerOrigins = new WeakMap<AbortSignal, Map<string, string>>()
+function providerOrigin(runtime: SupervisorRuntimeContext, session: RuntimeSession, signal: AbortSignal): void {
+  const scope = executionRoot(runtime.sessions.list(), session)
+  const budget = budgetIdentityForSession(session, runtime.sessions.list())
+  const identity = scope === undefined ? budget === undefined ? '' : `${budget.sessionId}:${budget.runId}` : `${scope.root.header.id}:${scope.identity.runId}`
+  let origins = providerOrigins.get(signal)
+  if (origins === undefined) { origins = new Map(); providerOrigins.set(signal, origins) }
+  const original = origins.get(session.header.id)
+  if (original !== undefined && original !== identity) throw new Error('Prepared provider request belongs to a superseded run')
+  origins.set(session.header.id, identity)
+}
+
+export function installFinalProviderAuthority(runtime: SupervisorRuntimeContext, authority: ExecutionAuthority, budgetGuard?: DispatchGuard): () => void {
+  if (runtime.llm === undefined) throw new Error('DSH final provider dispatch boundary unavailable')
+  return installProviderDispatchBoundary(runtime.llm, (options, dispatch, auxiliary) => (async function* () {
+    const session = runtime.sessions.list().find(s => s.header.id === options.sessionId)
+    if (session === undefined) throw new Error('Provider session authority unavailable; attach the session before dispatch')
+    await attachExecutionParents(runtime, session)
+    const scope = executionRoot(runtime.sessions.list(), session)
+    if (options.signal !== undefined) providerOrigin(runtime, session, options.signal)
+    const guardedDispatch = (bounded: DispatchRequest = options) => {
+      options.signal?.throwIfAborted()
+      if (options.signal !== undefined) providerOrigin(runtime, session, options.signal)
+      if (scope !== undefined && !authority.providerPermitted(scope.root.header.id, scope.identity.runId!)) {
+        throw new Error('Provider authority changed during budget admission')
+      }
+      return dispatch(bounded)
+    }
+    const boundedStream = () => budgetGuard === undefined ? guardedDispatch() : budgetGuard(options, guardedDispatch, auxiliary)
+    if (scope === undefined) { yield* boundedStream(); return }
+    const signal = options.signal ?? new AbortController().signal
+    while (true) {
+      signal.throwIfAborted()
+      await authority.waitProvider(scope.root.header.id, scope.identity.runId!, signal)
+      const current = executionRoot(runtime.sessions.list(), session)
+      if (current?.root.header.id !== scope.root.header.id || current.identity.runId !== scope.identity.runId) throw new Error('Prepared provider request belongs to a superseded run')
+      // No asynchronous boundary between the final eligibility check and the
+      // registered adapter invocation. In-flight streams keep existing semantics.
+      signal.throwIfAborted()
+      if (!authority.providerPermitted(scope.root.header.id, scope.identity.runId!)) continue
+      yield* boundedStream()
+      return
+    }
+  })(), options => {
+    const session = runtime.sessions.list().find(s => s.header.id === options.sessionId)
+    if (session !== undefined && options.signal !== undefined) providerOrigin(runtime, session, options.signal)
   })
 }
 
@@ -1624,6 +1800,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
   const executionAuthority = new ExecutionAuthority(new FileExecutionStore())
   installExecutionAuthority(runtime, executionAuthority)
+  const budgetGuard = installTokenBudgetGuards(runtime, {
+    maxReservedOutputTokensPerRequest: resolved.maxReservedOutputTokensPerRequest,
+  })
+  ctx.effect(() => installFinalProviderAuthority(runtime, executionAuthority, budgetGuard), 'dsh-gate final provider authority')
   ctx.effect(() => registerExecutionRoute(runtime.webServer, async command => {
     // Attach an existing cold session through a read-only native resolver; never dispatch it.
     if (!runtime.sessions.list().some(s => s.header.id === command.sessionId)) {
@@ -1639,7 +1819,40 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (terminal !== undefined && !root!.events.some(e => e.type === 'turn/start' && e.seq > terminal.seq)) throw new Error('Terminal run cannot acquire new authority')
     }
     const scope = Array.isArray(identity.allowedScope) ? identity.allowedScope.filter((p): p is string => typeof p === 'string') : []
-    const control = () => executionAuthority.control(command, scope, identity.writerMode === 'writer')
+    if (command.issueCursor !== undefined && command.action !== 'status') throw new Error('Issue pagination is read-only')
+    let validatedIssueSeq: number | undefined
+    const validate = () => {
+      if (runtime.sessions.list().find(s => s.header.id === command.sessionId) !== root) throw new Error('Session changed during execution control')
+      const current = ownTaskBoundaries(root!).at(-1)
+      if (current?.identity.runId !== command.runId || current.identity.sessionId !== command.sessionId) throw new Error('Run changed during execution control')
+      if (command.action === 'status' && command.asOfSeq !== undefined && root!.events.at(-1)?.seq !== command.asOfSeq) throw new Error('Review context event boundary changed; reobserve without redispatch')
+      if (command.action !== 'status' && command.asOfSeq !== undefined
+        && (command.asOfSeq < current.boundarySeq || !root!.events.some(e => e.seq === command.asOfSeq))) throw new Error('Decision evidence must reference a current-run observation')
+      if (['grant', 'renew', 'revise'].includes(command.action)) {
+        const terminal = root!.events.findLast(e => e.type === 'turn/end' && e.seq > current.boundarySeq)
+        if (terminal && !root!.events.some(e => e.type === 'turn/start' && e.seq > terminal.seq)) throw new Error('Terminal run cannot acquire new authority')
+      }
+      const currentIssues = rootReviewIssues(root!).view()
+      if (['grant', 'renew'].includes(command.action)) {
+        if (validatedIssueSeq !== undefined && validatedIssueSeq !== currentIssues.lastChangedSeq) throw new Error('Review evidence changed during execution control')
+        validatedIssueSeq = currentIssues.lastChangedSeq
+      }
+      if (command.action === 'renew' || (command.action === 'grant' && (command.judgment !== undefined || command.expectedGeneration !== 0))) {
+        const judgment = command.judgment
+        const streams = current.identity.reviewWorkstreams as Array<{ id: string; doneWhen: unknown[] }> | undefined
+        const stream = Array.isArray(streams) ? streams.find(s => s.id === judgment?.workstreamId) : undefined
+        if (judgment === undefined || judgment.asOfSeq < currentIssues.lastChangedSeq || judgment.asOfSeq <= current.boundarySeq
+          || !root!.events.some(e => e.seq === judgment.asOfSeq)
+          || stream === undefined || !Array.isArray(stream.doneWhen) || judgment.doneWhenIndex >= stream.doneWhen.length) throw new Error('Renewal judgment must reference current evidence and an existing current-run observation and doneWhen')
+      }
+      if (command.action === 'record_review') {
+        if (root!.events.at(-1)?.seq !== command.asOfSeq) throw new Error('Terminal review boundary changed')
+        if (command.verdict === 'ACCEPTED' && (currentIssues.openCount > 0 || currentIssues.invalidRecords > 0)) throw new Error('Unresolved or invalid review evidence prevents acceptance')
+      }
+    }
+    const control = (validateTree?: () => void) => executionAuthority.control(command, scope, identity.writerMode === 'writer', {
+      validate: () => { validateTree?.(); validate() }, reviewIssues: () => rootReviewIssues(root!).view(command.issueCursor),
+    })
     if (command.action === 'record_review') return admission.recordTerminalReview(command.sessionId, command.runId, command.asOfSeq, control)
     return control()
   }), 'dsh-gate execution control route')
@@ -1659,6 +1872,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     runtime.webServer,
     admission,
   ), 'dsh-gate task admission route')
+  ctx.effect(() => registerRunControlRoute(runtime.webServer, admission), 'dsh-gate atomic run control route')
   ctx.effect(() => registerRecoveryCapsuleRoute(
     runtime.webServer,
     recovery,
@@ -1672,24 +1886,22 @@ export function apply(ctx: Context, config: Config = {}): void {
   ), 'dsh-gate supervisor descriptor route')
   installDirectChildAuthorityGuards(runtime, { directChildToolNames })
   ctx.tools.guard(execution => supervisorReviewGuard(runtime.sessions.list(), execution as unknown as RuntimeToolExecution))
-  installTokenBudgetGuards(runtime, {
-    maxReservedOutputTokensPerRequest: resolved.maxReservedOutputTokensPerRequest,
-  })
-
   ctx.systemPrompt.section({
     name: 'tool:supervisor-handoff',
     order: 195,
-    text: 'You are supervised by an external runtime. Before ending a task, call '
-      + '`supervisor_handoff` exactly once. For a schemaVersion 2 packet, pass its sessionId, runId, and completionToken; '
+    text: 'You are supervised by an external runtime. After all other tools finish, call '
+      + '`supervisor_handoff` as the final tool activity. Later tool activity invalidates a completed snapshot and requires a fresh handoff. For a schemaVersion 2 packet, pass its sessionId, runId, and completionToken; '
       + 'for a legacy schemaVersion 1 packet, pass taskId and completionToken. '
       + 'Keep `supervisor_handoff.summary` at or below 2048 characters; when more detail is needed, write a '
       + 'Markdown report under `.dsh-handoff/<runId>/` inside the session cwd, include its relative path in '
       + '`artifacts`, and reference it from the concise summary. Keep the file list, verification claims, blocker, '
       + 'failure signature, hypotheses, and artifact manifest compact; their schemas are also bounded. '
+      + 'In reviewed mode, preserve the packet engineering invariants and explicitly investigate unknown assumptions. A material proposal must address one relevant failure scenario with a supported answer or an explicit unknown and evidence locators; keep this inside the existing rationale limit. Worker claims and passed commands are not independent review or proof of coverage. '
       + 'In reviewed mode, Request review only at a decision boundary: after investigation yields a nontrivial approach not already approved in the task packet; before changing a public interface, data/persistence/recovery contract or authority boundary; when new evidence invalidates the approved approach; or when a local repair must expand into a refactor or broader impact. For executionReviewContract=execution-lease-v1, implementation always needs a Host-owned phase grant, including pre-approved approaches. Initial reads remain available. Submit supervisor_review after investigation; native question approval alone does not grant execution. Codex must issue dsh_execution_control with the current generation. Effects omitted from review wait at the Host before execution. Phase leases cover Root and children, expire after at most ten minutes or 64 effects, and are invalid after Host restart. A rejected grant must lead to investigation or a revised proposal, never repeated effect attempts. Routine milestones and progress through an approved plan do not require review. Codex may explicitly request a checkpoint before affected implementation. Investigate enough to present a concrete decision, affected doneWhen, tradeoff and unresolved risk. Await `supervisor_review` before implementing such a decision. Approval is limited to the submitted proposal and existing permissions. Progress and generic guidance never release a review gate. Stop relevant child work before review; new execution is gated until explicit approval. After rejection/cancellation, submit a revised proposal. Reviewed runs require Standard/native tools; PTC review is rejected because its outer execution times out while waiting. Preserve existing run identity; do not downgrade or redispatch automatically. '
       + 'Use `supervisor_progress` only for bounded milestone changes; it never ends the turn. When a decision is needed, '
       + 'include the structured decision category, impact, blocking state, request, options, and recommendation. '
-      + 'For reviewed milestones include reviewEvidence: at most 8 criterion claims, 3 plan changes, 5 negative evidence items, and 8 workspace-relative evidence paths; each text/path is at most 256 characters. Always retain failure/not-run/uncertainty facts and explicitly count omitted entries. These are worker claims for independent inspection, not proof of acceptance. '
+      + 'For reviewed milestones include reviewEvidence: at most 8 criterion claims, 3 plan changes, 5 negative evidence items, and 8 workspace-relative evidence paths; each text/path is at most 256 characters. Use optional reviewEvidence.issueUpdates (max8) with stable uppercase id (max64), status open/resolved, summary and evidence (nonblank, max256 each). Host returns reviewIssues; reuse its IDs and current revision as expectedRevision for explicit evidenced resolutions before completed handoff. Stale resolution revisions are rejected. If entries are omitted, ask Codex to inspect further status pages and relay the relevant IDs/revisions. Omitting a prior problem never closes it. Always retain failure/not-run/uncertainty facts and explicitly count omitted entries. These are worker claims for independent inspection, not proof of acceptance. '
+      + 'In reviewed mode, supervisorTarget in an approved review or accepted milestone is a snapshot of the supervisor’s next expected result. Compare your next milestone against that criterion. Report new plan changes once and flag any previously met criterion that becomes unmet or unknown. This target grants no authority. '
       + 'When a reviewed task reaches a material risk boundary, include a low/medium/high/critical `riskLevel`; high and critical worker-reported risk can wake the supervisor immediately. '
       + '`needsSupervisor` is a migration hint; the runtime policy decides whether the request interrupts immediately or '
       + 'is folded into the normal progress cadence. Never claim pre-authorization yourself. '
@@ -1708,7 +1920,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       runId: { type: 'string', required: true },
       category: { type: 'string', required: true, enum: ['approach', 'public_interface', 'plan_change', 'risk'] },
       proposal: { type: 'string', required: true, description: 'At most 768 characters; proposal + rationale at most 997 total: decision, affected workstream/doneWhen, intended change; no reasoning trace, code or raw logs.' },
-      rationale: { type: 'string', required: true, description: 'At most 768 characters; proposal + rationale at most 997 total: concise engineering justification, alternatives/tradeoff, unresolved risk, and key evidence locators.' },
+      rationale: { type: 'string', required: true, description: 'At most 768 characters; proposal + rationale at most 997 total: concise basis/tradeoff, one relevant failure scenario with a supported answer or explicit unknown, and evidence locators; distinguish worker claims from observed outcomes. No fabricated independent checks.' },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
@@ -1716,6 +1928,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         sessionId: { type: 'string', required: true },
         runId: { type: 'string', required: true },
         feedback: { type: 'string', required: true },
+        feedbackTruncated: { type: 'boolean' },
+        supervisorTarget: { type: 'json' },
       } },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
@@ -1727,24 +1941,34 @@ export function apply(ctx: Context, config: Config = {}): void {
         || args.sessionId !== identity.sessionId || args.runId !== identity.runId) {
         throw new Error('supervisor_review requires the current reviewed Root sessionId and runId')
       }
-      const channel = ctx.get('userQuestions') as unknown as ReviewQuestionChannel | undefined
-      if (ctx.tools.get('run_code', exec.agent) !== undefined) {
-        throw new Error('supervisor_review requires Standard/native tools; PTC cannot wait safely for review')
-      }
-      if (channel === undefined) throw new Error('supervisor_review requires the native user-questions channel; execution remains gated')
       const questionId = `dsh-review:${createHash('sha256').update(`${args.runId}:${exec.callId}`).digest('hex').slice(0, 24)}`
-      const generation = identity.executionReviewContract === EXECUTION_CONTRACT
-        ? await executionAuthority.proposal(args.sessionId, args.runId) : undefined
-      const result = await awaitSupervisorReview(channel, args, { agent: exec.agent, signal: exec.signal }, questionId)
-      if (generation !== undefined) {
-        const state = await executionAuthority.inspect(args.sessionId, args.runId)
-        if (!result.approved && state.status === 'GRANTED' && state.generation === generation + 1) {
-          await executionAuthority.control({ sessionId: args.sessionId, runId: args.runId, action: 'revise', expectedGeneration: state.generation }, [], identity.writerMode === 'writer')
+      // Withdraw this Root's prior authority before channel/PTC preflight can fail.
+      const reviewId = identity.executionReviewContract === EXECUTION_CONTRACT
+        ? await executionAuthority.proposal(args.sessionId, args.runId, questionId) : undefined
+      try {
+        const channel = ctx.get('userQuestions') as unknown as ReviewQuestionChannel | undefined
+        if (ctx.tools.get('run_code', exec.agent) !== undefined) throw new Error('supervisor_review requires Standard/native tools; PTC cannot wait safely for review')
+        if (channel === undefined) throw new Error('supervisor_review requires the native user-questions channel; execution remains gated')
+        if (reviewId === undefined) return awaitSupervisorReview(channel, args, { agent: exec.agent, signal: exec.signal }, questionId)
+        const result = await awaitSupervisorReview(channel, args, { agent: exec.agent, signal: exec.signal }, questionId)
+        const supervisorApproved = result.approved
+        result.approved = await executionAuthority.resolveReview(args.sessionId, args.runId, reviewId, result.approved, exec.signal, {
+          evidence: result.feedback,
+          ...result.feedbackTruncated ? { evidenceTruncated: true as const } : {},
+        })
+        result.feedback = result.approved ? 'Current bounded execution grant active.'
+          : `${supervisorApproved ? '' : `${result.feedback}\n`}Execution remains gated: proposal rejected or grant no longer valid. Submit a revised proposal.`
+        if (result.approved) {
+          const supervisorTarget = executionAuthority.workerTarget(args.sessionId, args.runId, reviewId)
+          if (supervisorTarget) return { ...result, supervisorTarget }
         }
-        result.approved = result.approved && state.status === 'GRANTED' && state.generation === generation + 1
-        result.feedback = result.approved ? 'Current bounded execution grant active.' : 'No matching current execution grant. Native question answers alone do not grant execution.'
+        return result
+      } catch (error) {
+        // A question channel rejection is not a normal false result. Close its staged
+        // authority durably before propagating the error; a newer proposal is untouched.
+        if (reviewId !== undefined) await executionAuthority.resolveReview(args.sessionId, args.runId, reviewId, false)
+        throw error
       }
-      return result
     },
   }))
 
@@ -1764,8 +1988,13 @@ export function apply(ctx: Context, config: Config = {}): void {
       riskLevel: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
       reviewEvidence: {
         type: 'object', additionalProperties: false,
-        description: 'Required for reviewed milestones. Worker claims, not verified acceptance. Report changes by workstream and zero-based doneWhen index; retain failures, not-run checks and uncertainty before narrative. Paths are unverified locators. Use omitted counts for truncation.',
+        description: 'issueUpdates has at most 8 stable-ID open/resolved changes with explicit evidence; omission never closes issues. Required for reviewed milestones. Worker claims, not verified acceptance. Report changes by workstream and zero-based doneWhen index; retain failures, not-run checks and uncertainty before narrative. Paths are unverified locators. Use omitted counts for truncation.',
         properties: {
+          issueUpdates: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+            expectedRevision: { type: 'integer', description: 'Required when resolving: current revision returned by Host reviewIssues.' },
+            id: { type: 'string', required: true }, status: { type: 'string', required: true, enum: ['open', 'resolved'] },
+            summary: { type: 'string', required: true }, evidence: { type: 'string', required: true },
+          } } },
           criteria: { type: 'array', required: true, items: {
             type: 'object', additionalProperties: false, properties: {
               workstreamId: { type: 'string', required: true },
@@ -1807,6 +2036,8 @@ export function apply(ctx: Context, config: Config = {}): void {
           accepted: { type: 'boolean', required: true },
           reason: { type: 'string', enum: ['duplicate', 'rate_limited'] },
           progress: { type: 'json' },
+          reviewIssues: { type: 'json' },
+          supervisorTarget: { type: 'json' },
           workspaceChanges: workspaceChangesOutput(),
         },
       },
@@ -1846,8 +2077,16 @@ export function apply(ctx: Context, config: Config = {}): void {
           cwd,
         }))
       }
+      const issues = identity?.executionReviewContract === EXECUTION_CONTRACT ? rootReviewIssues(exec.agent.session) : undefined
+      if (issues !== undefined && args.reviewEvidence !== undefined) issues.apply(args.reviewEvidence, exec.agent.session.events.at(-1)?.seq ?? 0)
+      const issueView = issues?.view()
+      const supervisorTarget = identity?.executionReviewContract === EXECUTION_CONTRACT
+        && identity.sessionId === exec.agent.session.header.id && identity.runId !== undefined
+        ? executionAuthority.workerTarget(identity.sessionId, identity.runId) : undefined
       return {
         accepted: true as const,
+        ...supervisorTarget === undefined ? {} : { supervisorTarget },
+        ...issueView === undefined ? {} : { reviewIssues: { ...issueView, entries: issueView.entries.map(i => ({ ...i })) } },
         progress,
         ...workspaceChanges === undefined ? {} : { workspaceChanges },
       }
@@ -1994,6 +2233,10 @@ export function apply(ctx: Context, config: Config = {}): void {
       const reviewError = handoffReviewError(exec.agent.session.events, args)
       if (reviewError !== undefined) throw new Error(`supervisor_handoff ${reviewError}`)
       const identity = latestTaskIdentity(exec.agent.session.events)
+      if (args.status === 'completed' && identity?.executionReviewContract === EXECUTION_CONTRACT) {
+        const issues = rootReviewIssues(exec.agent.session).view()
+        if (issues.openCount > 0 || issues.invalidRecords > 0) throw new Error('supervisor_handoff has unresolved or invalid review evidence; resolve issues explicitly through supervisor_progress')
+      }
       const artifacts = await admitArtifacts(exec.agent.session.header.cwd, args.artifacts)
       let gitValidation
       if (identity?.writerMode === 'writer') {

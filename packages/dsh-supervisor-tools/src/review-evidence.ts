@@ -1,5 +1,25 @@
+export interface ReviewIssueUpdate {
+  id: string
+  status: 'open' | 'resolved'
+  summary: string
+  evidence: string
+  expectedRevision?: number
+}
+
+export const issueUpdateError = (value: unknown): boolean => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return true
+  const v = value as Record<string, unknown>
+  return Object.keys(v).some(key => !['id', 'status', 'summary', 'evidence', 'expectedRevision'].includes(key))
+    || (v.expectedRevision !== undefined && (!Number.isSafeInteger(v.expectedRevision) || Number(v.expectedRevision) < 1))
+    || (v.status === 'resolved' && v.expectedRevision === undefined) || typeof v.id !== 'string' || !/^[A-Z][A-Z0-9_-]{0,63}$/.test(v.id)
+    || !['open', 'resolved'].includes(String(v.status))
+    || [v.summary, v.evidence].some(s => typeof s !== 'string' || !s.trim() || s.length > 256)
+}
+
+
 /** Worker claims and evidence locators, never Host-verified acceptance. */
 export interface ReviewEvidence {
+  issueUpdates?: ReviewIssueUpdate[]
   criteria: Array<{ workstreamId: string; doneWhenIndex: number; status: 'met' | 'unmet' | 'unknown'; evidence: string }>
   planChanges: string[]
   negativeEvidence: string[]
@@ -18,9 +38,11 @@ const path = (value: unknown): boolean => text(value) && !value.startsWith('/') 
 
 /** Check bounded shape at the Host execution boundary, including programmatic calls. */
 export function reviewEvidenceError(value: unknown, maxCriteria = 8): string | undefined {
-  if (!objectWithKeys(value, ['criteria', 'planChanges', 'negativeEvidence', 'evidencePaths', 'omitted'])) {
+  if (!objectWithKeys(value, ['criteria', 'planChanges', 'negativeEvidence', 'evidencePaths', 'omitted', ...(typeof value === 'object' && value !== null && 'issueUpdates' in value ? ['issueUpdates'] : [])])) {
     return 'reviewEvidence requires criteria, planChanges, negativeEvidence, evidencePaths and omitted'
   }
+  if (value.issueUpdates !== undefined && (!Array.isArray(value.issueUpdates) || value.issueUpdates.length > 8
+    || value.issueUpdates.some(issueUpdateError) || new Set(value.issueUpdates.map(i => i.id)).size !== value.issueUpdates.length)) return 'reviewEvidence.issueUpdates requires at most 8 unique bounded issue updates'
   if (!Array.isArray(value.criteria) || value.criteria.length > maxCriteria || value.criteria.some(item =>
     !objectWithKeys(item, ['workstreamId', 'doneWhenIndex', 'status', 'evidence'])
     || typeof item.workstreamId !== 'string' || !/^[A-Z][A-Z0-9_-]{0,15}$/.test(item.workstreamId)

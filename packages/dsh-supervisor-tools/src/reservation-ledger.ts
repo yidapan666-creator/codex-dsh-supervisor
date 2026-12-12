@@ -10,6 +10,8 @@ export interface DurableBudgetReservation {
   requestSessionId: string
   turn: number
   step: number
+  /** Auxiliary calls have their own identity; turn/step are unused sentinels. */
+  auxiliaryId?: string
   inputTokens: number
   outputTokens: number
   createdAt: number
@@ -22,7 +24,8 @@ export interface BudgetReservationLedger {
 }
 
 function reservationIdentity(value: DurableBudgetReservation): string {
-  return [value.rootSessionId, value.runId, value.requestSessionId, value.turn, value.step].join('\u0000')
+  return [value.rootSessionId, value.runId, value.requestSessionId,
+    ...(value.auxiliaryId === undefined ? [value.turn, value.step] : ['aux', value.auxiliaryId])].join('\u0000')
 }
 
 function reservationFileName(value: DurableBudgetReservation): string {
@@ -41,6 +44,7 @@ function parseReservation(text: string): DurableBudgetReservation {
     || typeof value.requestSessionId !== 'string' || value.requestSessionId.length === 0
     || !isSafeInteger(value.turn, 1)
     || !isSafeInteger(value.step, 1)
+    || (value.auxiliaryId !== undefined && (typeof value.auxiliaryId !== 'string' || !/^[0-9a-f-]{36}$/.test(value.auxiliaryId)))
     || !isSafeInteger(value.inputTokens, 0)
     || !isSafeInteger(value.outputTokens, 1)
     || !isSafeInteger(value.createdAt, 0)) {

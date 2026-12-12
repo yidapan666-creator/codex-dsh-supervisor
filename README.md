@@ -1,10 +1,10 @@
-# Codex DSH Supervisor
+# Codex MCP Harness
 
-Let Codex supervise durable DeepSeek Harness (DSH) coding sessions through MCP—with reconnect, bounded execution, token budgets, and independent completion checks.
+An MCP harness for Codex to direct, supervise, and review durable coding work executed by DeepSeek Harness (DSH), with bounded authority, recovery, and evidence-based acceptance.
 
-> The product and repository are **Codex DSH Supervisor**. The published package, CLI, MCP endpoints, and state directories retain the `dsh-gate` name for compatibility.
+> The product is **Codex MCP Harness**, previously Codex DSH Supervisor. The GitHub repository remains `yidapan666-creator/codex-dsh-supervisor`; installation and download URLs are unchanged. Published packages, CLI, MCP endpoints, skill identifiers, and state directories retain their existing names for compatibility. Codex supervises; DSH executes.
 
-[System workflow](docs/diagrams/dsh-supervision-workflow.svg) · [Reviewed control loop](docs/diagrams/reviewed-supervision-control-loop.svg) · [中文快速上手](docs/quickstart-zh.md) · [Deployment guide](DEPLOYMENT.md)
+[System workflow](docs/diagrams/dsh-supervision-workflow.svg) · [Reviewed control loop](docs/diagrams/reviewed-supervision-control-loop.svg) · [中文快速上手](docs/quickstart-zh.md) · [双模型协作与 Antigravity 对照](docs/antigravity-orchestration-zh.md) · [Deployment guide](DEPLOYMENT.md)
 
 ## Quick start
 
@@ -45,6 +45,20 @@ Missing routine constraints are filled without another model call. Standard mode
 - Token budgets, child limits, execution leases, and read-only restrictions are enforced by the long-running Host—not only by prompt instructions.
 - Five-minute observations report bounded progress, project activity, verification outcomes, tool counts, and token deltas without forwarding raw reasoning or logs.
 
+## Who owns each decision
+
+| Responsibility | Owner and boundary |
+| --- | --- |
+| Goal, scope, sensitive permissions | The user establishes these; supervision preserves existing authorization. |
+| Engineering direction in reviewed mode | Codex records the approach, invariants and unknowns before dispatch, then compares evidence with the previous expectation before granting the next phase. |
+| Implementation and child coordination | DSH Root investigates, implements and integrates its children within the admitted task and current authority. |
+| Execution enforcement | The Host checks run identity, phase authority, budgets and completion boundaries. It does not decide whether an engineering argument is correct. |
+| Final acceptance | In reviewed mode, Codex checks actual changes and relevant verification against the original doneWhen. In delegated mode, it checks structured terminal evidence against Host facts. |
+
+A worker summary is a lead for review. Host observations establish runtime facts; direct inspection establishes only what was actually checked. Protocol validation does not prove the supervisor's engineering judgment. See the [design comparison with Claude Code MCP Harness](docs/harness-design-comparison.md).
+
+For reviewed decisions, `dsh_review_context` brings the original criteria, prior expectation, Root activity, unresolved issues and authority into one bounded read-only view. The Host checks its run/event boundary; the view preserves source labels and omission counts and performs no additional model call or independent file inspection. Actual supervision decisions persist with Host authority: recent grants, corrections, verdicts and invalidations remain available after reconnect, with explicit retention limits and legacy gaps.
+
 <details>
 <summary><strong>Source development setup</strong></summary>
 
@@ -69,7 +83,9 @@ The source checkout pins the public DSH fork at commit `68dd149a1834496ced7308de
 2. DSH investigates and, in reviewed mode, submits material implementation proposals for a blocking Codex decision.
 3. The Host grants only bounded execution phases and records durable identity, budget, lineage, and activity facts.
 4. Codex observes at five-minute boundaries or immediately on approvals, material risk, failure, or protocol events.
-5. Completion requires the worker handoff, matching turn end, Host checks, and Codex's independent diff and verification review.
+   During an active reviewed lease, [dynamic plan review](docs/protocol.md#dynamic-plan-review) compares the agreed target with Root claims. Plan changes, downgraded criteria and extended work without a status change can return early.
+   In reviewed v2 runs, two sequential failures of the same recognized Root verification command prompt early review. This signal leaves execution authority unchanged. See the [retry boundary](docs/protocol.md#verification-retry-boundary).
+5. Host completion requires the worker handoff, matching turn end and Host checks. Reviewed acceptance additionally requires Codex's independent diff and verification review; delegated acceptance uses structured terminal evidence and Host facts.
 
 Reconnect uses the durable `sessionId`, `runId`, request receipt, and observation cursor. Interrupted work resumes from a bounded recovery capsule; uncertain effects must be reconciled instead of blindly replayed. See the [protocol contract](docs/protocol.md).
 

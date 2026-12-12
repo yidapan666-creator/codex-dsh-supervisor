@@ -1,4 +1,4 @@
-# Codex MCP example configuration for Codex DSH Supervisor.
+# Codex MCP example configuration for Codex MCP Harness.
 # The installed MCP and CLI retain their dsh-gate compatibility identifiers.
 #
 # Before using: run `pnpm bootstrap` once inside the project checkout (see

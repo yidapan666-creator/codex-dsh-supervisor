@@ -175,6 +175,22 @@ describe('bounded supervisor progress', () => {
     ], progress, 2_000)).toEqual({ accepted: false, reason: 'duplicate' })
   })
 
+  it('keeps rapid plan changes and criterion downgrades visible in lease-supervised runs only', () => {
+    const reviewed = packet({ ...v2, supervisionMode: 'reviewed', executionReviewContract: 'execution-lease-v1' })
+    const evidence = (status: 'met' | 'unknown', planChanges: string[] = []) => ({
+      criteria: [{ workstreamId: 'API', doneWhenIndex: 0, status, evidence: 'Fixture' }],
+      planChanges, evidencePaths: [], negativeEvidence: [],
+      omitted: { criteria: 0, planChanges: 0, evidencePaths: 0, negativeEvidence: 0 },
+    })
+    const prior = { ...progress, reviewEvidence: evidence('met') }
+    for (const reviewEvidence of [evidence('met', ['Plan changed']), evidence('unknown')]) {
+      const current = { ...progress, reviewEvidence }
+      const calls = [call(prior, 1000), call(current, 1001)]
+      expect(supervisorProgressDecision([reviewed, ...calls], current, 1001)).toEqual({ accepted: true })
+      expect(supervisorProgressDecision([packet(v2), ...calls], current, 1001)).toEqual({ accepted: false, reason: 'rate_limited' })
+    }
+  })
+
   it('rate-limits changed ordinary progress but lets a supervisor decision through', () => {
     const changed = { ...progress, milestone: 'Focused tests pass.' }
     expect(supervisorProgressDecision([

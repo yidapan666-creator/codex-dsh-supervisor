@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 1200 604" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="dsh-supervision-workflow-title dsh-supervision-workflow-desc">
-      <title id="dsh-supervision-workflow-title">Codex DSH Supervisor durable workflow</title>
+      <title id="dsh-supervision-workflow-title">Codex MCP Harness durable workflow</title>
       <desc id="dsh-supervision-workflow-desc">Architecture showing a task moving from the user through Codex and its MCP gateway into an independent DSH Host, where one Root and its children work in a scoped Git worktree while durable state enables observation and reconnect.</desc>
       <defs>
         <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');</style>

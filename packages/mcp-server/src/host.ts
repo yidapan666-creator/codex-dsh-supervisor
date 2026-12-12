@@ -1,4 +1,5 @@
 import { postExecutionControl, type ExecutionControlInput, type ExecutionState } from './execution-control.js'
+import { postRunControl, type RunControlCommand, type RunControlReceipt } from './run-control.js'
 import { spawn } from 'node:child_process'
 import {
   ConnectionController,
@@ -482,6 +483,7 @@ export class HostConnection {
     private readonly recoveryTransport: RecoveryCapsuleTransport = request => postRecoveryCapsule(baseUrl, request),
     private readonly gateDescriptorTransport: GateDescriptorTransport = () => fetchGateDescriptor(baseUrl),
     private readonly executionTransport: (command: ExecutionControlInput) => Promise<ExecutionState> = command => postExecutionControl(baseUrl, command),
+    private readonly runControlTransport: (command: RunControlCommand) => Promise<RunControlReceipt> = command => postRunControl(baseUrl, command),
   ) {
     this.controller = new ConnectionController(this.api, {
       onConnected: (description) => {
@@ -503,6 +505,7 @@ export class HostConnection {
   }
 
   executionControl(command: ExecutionControlInput): Promise<ExecutionState> { return this.executionTransport(command) }
+  controlRun(command: RunControlCommand): Promise<RunControlReceipt> { return this.runControlTransport(command) }
 
   stopClient(): void {
     this.controller.stop()
@@ -789,6 +792,7 @@ export function authenticatedHostConnection(baseUrl: string, token: string): Hos
     request => postRecoveryCapsule(baseUrl, request, token),
     () => fetchGateDescriptor(baseUrl, token),
     command => postExecutionControl(baseUrl, command, token),
+    command => postRunControl(baseUrl, command, token),
   )
 }
 

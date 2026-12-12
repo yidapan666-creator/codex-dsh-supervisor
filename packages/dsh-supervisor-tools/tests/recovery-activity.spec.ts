@@ -4,6 +4,20 @@ import { buildRecoveryCapsule, type RecoveryEvent, type RecoveryTaskPacket } fro
 const event = (type: string, seq: number, data: unknown): RecoveryEvent => ({ type, seq, time: seq, data })
 
 describe('recovery capsule project activity', () => {
+  it('preserves auxiliary usage and deduplication in the Host recovery capsule', () => {
+    const packet: RecoveryTaskPacket = { schemaVersion: 2, sessionId: 'root', runId: '11111111-1111-4111-8111-111111111111', objective: 'recover budget', budget: { maxTokens: 150 } }
+    const usage = { inputTokens: 10, outputTokens: 20 }
+    const events = [
+      event('dsh-gate/aux-usage', 1, { requestId: 'a', compactionId: 'c', usage, settled: false }),
+      event('dsh-gate/aux-usage', 2, { requestId: 'a', compactionId: 'c', usage, settled: true }),
+      event('compaction/summary', 3, { compactionId: 'c', usage }),
+      event('dsh-gate/aux-usage', 4, { requestId: 'title', usage, settled: true }),
+    ]
+    const capsule = buildRecoveryCapsule(packet, [{ sessionId: 'root', events, activationSeq: 0, terminalSeq: 4 }], 4)
+    expect(capsule.budget).toEqual({ limitTokens: 150, observedTokens: 60, remainingTokens: 90, exhausted: false })
+    expect(capsule.modelCallsUsed).toBe(0)
+  })
+
   it('retains Host Git changes and verification labels from a compound shell call', () => {
     const packet: RecoveryTaskPacket = {
       schemaVersion: 2,
