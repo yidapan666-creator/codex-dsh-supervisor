@@ -13,7 +13,7 @@ import {
   type RecoveryTaskPacket,
 } from './recovery.js'
 import type { GitBaselineStore } from './git-baseline.js'
-import { parseRunControl, type RunControlCommand, type RunControlReceipt } from '../run-control-protocol.mjs'
+import { guidanceText, pendingGuidance, projectGuidance, parseRunControl, type RunControlCommand, type RunControlReceipt } from '../run-control-protocol.mjs'
 import { authorizeSupervisorRequest } from './host-auth.js'
 
 export const TASK_ADMISSION_PATH = '/api/dsh-gate.admit'
@@ -675,12 +675,21 @@ export class TaskAdmissionCoordinator {
       const identity = packetIdentities(agent.session.events).at(-1)
       if (agent.session.header.parentSession !== undefined || identity?.sessionId !== command.sessionId
         || identity.runId !== command.runId) throw new TaskAdmissionError('STALE_RUN', 'Run control requires the exact current Root run')
+      if (command.action === 'steer' && command.planUpdate) {
+        const current = projectGuidance(agent.session.events, command.runId, identity.seq)
+        if (identity.packet.executionReviewContract !== 'execution-lease-v1'
+          || identity.packet.supervisionMode !== 'reviewed' || agent.status !== 'running'
+          || command.planUpdate.baseRevision !== current.revision
+          || agent.inbox.nextStep.some(pendingGuidance) || agent.inbox.nextTurn.some(pendingGuidance)) {
+          throw new TaskAdmissionError('CONTROL_REJECTED', 'Plan update requires a running reviewed Root, current revision and no pending update')
+        }
+      }
       const rpcId = `run-control:${randomUUID()}`
       // Keep the lock through native async prompt preparation. Another MCP
       // admission cannot install a new run between this check and its effect.
       const response = command.action === 'steer'
         ? await this.runtime.apiProxy.sessions.prompt({ rpcId, payload: {
-          sessionId: command.sessionId, mode: 'steer', content: [{ type: 'text', text: command.message }],
+          sessionId: command.sessionId, mode: 'steer', content: [{ type: 'text', text: guidanceText(command) }],
         } })
         : await this.runtime.apiProxy.sessions.cancel?.({ rpcId, payload: { sessionId: command.sessionId } })
       if (response?.result.ok !== true || response.result.value.accepted !== true) {

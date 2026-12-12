@@ -5,12 +5,14 @@ import {
 } from './contracts.js'
 import { executionStateSchema, type ExecutionState } from './execution-control.js'
 import { projectPlanCheck } from './plan-check.js'
-import { deriveObservation, parseTaskPacket, progressObservation, taskBoundarySeq, uncertainEffectsIn } from './fold.js'
+import { projectGuidance } from '../../dsh-supervisor-tools/run-control-protocol.mjs'
+import { acceptedFailureReports, acceptedSupervisorProgressRecords, deriveObservation, parseTaskPacket, progressObservation, taskBoundarySeq, uncertainEffectsIn } from './fold.js'
 
 export const REVIEW_CONTEXT_MAX_BYTES = 131_072
 export const reviewContextInputSchema = z.object({
   sessionId: z.string().min(1).max(512), runId: z.string().uuid(),
   asOfSeq: z.number().int().nonnegative(),
+  historyBytes: z.number().int().min(512).max(8192).optional(),
   afterAsOfSeq: z.number().int().nonnegative().optional(),
   issueCursor: z.string().regex(/^[a-f0-9]{64}:[0-9]{1,9}$/).optional(),
   historyCursor: z.string().regex(/^[a-f0-9]{64}:[0-9]{1,9}$/).optional(),
@@ -20,10 +22,20 @@ export type ReviewContextInput = z.infer<typeof reviewContextInputSchema>
 const textPreviewSchema = z.object({ text: z.string().max(2048), omittedChars: z.number().int().nonnegative() }).strict()
 const listPreviewSchema = z.object({ entries: z.array(textPreviewSchema).max(16), omittedItems: z.number().int().nonnegative() }).strict()
 const count = z.number().int().nonnegative()
+const attemptSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('attempt'), seq: count, failureSignature: z.string(), summary: z.string(),
+    hypothesis: z.string(), count, budget: count, exhausted: z.boolean() }).strict(),
+  z.object({ kind: z.literal('negativeEvidence'), seq: count, summary: z.string() }).strict(),
+])
 export const reviewContextSchema = z.object({
   schemaVersion: z.literal(1), modelCallsUsed: z.literal(0),
   sessionId: z.string().min(1).max(512), runId: z.string().uuid(), asOfSeq: count,
   admissionBoundarySeq: count,
+  planGuidance: z.object({ revision: count, conflicts: count, latest: z.object({
+    seq: count, message: z.string().max(512), nextStep: z.string().max(384),
+  }).strict().optional() }).strict(),
+  workingHistory: z.object({ source: z.literal('WORKER_DECLARATION'), entries: z.array(attemptSchema).max(24),
+    omitted: count, budgetBytes: count, usedBytes: count }).strict(),
   planCheck: observationSchema.shape.planCheck,
   baseline: z.object({
     source: z.literal('ADMITTED_TASK'), objective: textPreviewSchema, context: textPreviewSchema,
@@ -114,7 +126,26 @@ export function buildReviewContext(snapshot: TaskRuntimeState, authority: Execut
   const truncated = [baseline.objective, baseline.context].some(p => p.omittedChars > 0)
     || [baseline.constraints, baseline.acceptanceCriteria, baseline.verification, baseline.allowedScope, baseline.escalationConditions]
       .some(p => p.omittedItems > 0 || p.entries.some(e => e.omittedChars > 0))
+  const candidates: z.infer<typeof attemptSchema>[] = acceptedFailureReports(snapshot.events, boundary)
+  let omitted = 0
+  for (const { seq, progress } of acceptedSupervisorProgressRecords(snapshot.events, packet)) {
+    const evidence = progress.reviewEvidence
+    if (!evidence) continue
+    omitted += evidence.omitted.negativeEvidence
+    for (const summary of evidence.negativeEvidence) candidates.push({ kind: 'negativeEvidence', seq, summary })
+  }
+  const budgetBytes = input.historyBytes ?? 4096
+  const entries: typeof candidates = []
+  let usedBytes = 2
+  for (const entry of candidates.sort((a, b) => b.seq - a.seq)) {
+    const cost = Buffer.byteLength(JSON.stringify(entry)) + Number(entries.length > 0)
+    if (entries.length >= 24 || usedBytes + cost > budgetBytes) { omitted++; continue }
+    entries.push(entry)
+    usedBytes += cost
+  }
   return reviewContextSchema.parse({
+    planGuidance: projectGuidance(snapshot.events, packet.runId, boundary),
+    workingHistory: { source: 'WORKER_DECLARATION', entries, omitted, budgetBytes, usedBytes },
     schemaVersion: 1, modelCallsUsed: 0, sessionId: input.sessionId, runId: input.runId, asOfSeq,
     planCheck: projectPlanCheck(snapshot, packet, authority, asOfSeq),
     admissionBoundarySeq: boundary, baseline: { ...baseline, truncated },

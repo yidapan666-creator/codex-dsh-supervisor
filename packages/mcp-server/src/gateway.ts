@@ -1530,13 +1530,14 @@ export class GatewayManager {
       this.policiesFor(snapshot).active, afterAsOfSeq)
   }
 
-  async steer(input: SessionAddress & { runId?: string | undefined; message: string }): Promise<Record<string, unknown>> {
+  async steer(input: SessionAddress & { runId?: string | undefined; message: string; planUpdate?: { baseRevision: number; nextStep: string } | undefined }): Promise<Record<string, unknown>> {
     if (input.runId === undefined) throw new Error('Run control requires an exact runId')
     const sessionId = sessionIdOf(input)
     const connection = await this.locate(sessionId)
     this.assertCurrentRun(await connection.refreshSession(sessionId), input.runId)
-    const receipt = await connection.controlRun({ schemaVersion: 1, sessionId, runId: input.runId, action: 'steer', message: input.message })
-    return { ...receipt, taskId: sessionId }
+    const receipt = await connection.controlRun({ schemaVersion: 1, sessionId, runId: input.runId, action: 'steer', message: input.message,
+      ...input.planUpdate === undefined ? {} : { planUpdate: input.planUpdate } })
+    return { ...receipt, taskId: sessionId, ...input.planUpdate ? { delivery: 'CHECK_CONSUMED_REVISION' } : {} }
   }
 
   async cancel(input: SessionAddress & { runId?: string | undefined }): Promise<Record<string, unknown>> {

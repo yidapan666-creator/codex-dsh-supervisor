@@ -1496,3 +1496,39 @@ export function timeoutObservation(current: Observation, timeoutMs: number): Obs
   if (current.status !== 'WAITING') return current
   return { ...current, wait: { reason: 'TIMEOUT', timeoutMs } }
 }
+
+/** Pair a Root report with its own successful Host receipt. The hypothesis
+ * remains a worker claim even when the failure budget was exhausted. */
+export function acceptedFailureReports(events: readonly DshEvent[], boundary: number) {
+  const pending = new Map<string, FoldToolCall>()
+  const records: Array<{ seq: number; kind: 'attempt'; failureSignature: string; summary: string;
+    hypothesis: string; count: number; budget: number; exhausted: boolean }> = []
+  for (const event of events) {
+    if (event.seq <= boundary) continue
+    if (event.type === 'turn/start' || event.type === 'turn/end') pending.clear()
+    const call = foldToolCall(event)
+    if (call) {
+      pending.delete(call.callId)
+      if (call.name === 'supervisor_report_failure') pending.set(call.callId, call)
+      continue
+    }
+    const result = foldToolResult(event)
+    if (!result) continue
+    const report = pending.get(result.callId)
+    pending.delete(result.callId)
+    if (!report || result.outcome !== 'passed' || event.seq <= report.event.seq) continue
+    const receipt = parsedResult(event) as Record<string, unknown> | undefined
+    if (receipt?.accepted !== true || typeof receipt.exhausted !== 'boolean'
+      || typeof receipt.count !== 'number' || !Number.isSafeInteger(receipt.count) || receipt.count < 0
+      || typeof receipt.budget !== 'number' || !Number.isSafeInteger(receipt.budget) || receipt.budget < 1
+      || receipt.exhausted !== (receipt.count >= receipt.budget)) continue
+    try {
+      const { failureSignature, summary, hypothesis } = JSON.parse(report.argumentsText)
+      if (typeof failureSignature !== 'string' || !failureSignature.trim() || failureSignature !== receipt.failureSignature
+        || typeof summary !== 'string' || typeof hypothesis !== 'string') continue
+      records.push({ seq: event.seq, kind: 'attempt', failureSignature, summary, hypothesis,
+        count: receipt.count, budget: receipt.budget, exhausted: receipt.exhausted })
+    } catch { /* Invalid tool input is not a usable attempt. */ }
+  }
+  return records
+}

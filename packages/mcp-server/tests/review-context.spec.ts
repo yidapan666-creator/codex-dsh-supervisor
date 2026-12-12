@@ -234,3 +234,51 @@ describe('anchored authority read serialization', () => {
     await expect(a.control({ sessionId: 'root', runId: '11111111-1111-4111-8111-111111111111', action: 'status', asOfSeq: 1 }, [], false)).rejects.toThrow('validator')
   })
 })
+
+import { guidanceText, projectGuidance } from '../../dsh-supervisor-tools/run-control-protocol.mjs'
+
+it('shares only consumed in-run guidance and keeps accepted attempts within the UTF-8 budget', async () => {
+  const f = await fixture()
+  try {
+    const runId = f.input().runId
+    const text = guidanceText({ runId, message: '检查重连', planUpdate: { baseRevision: 0, nextStep: '验证游标' } })
+    const message = { content: [{ type: 'text', text }] }
+    const call = (seq: number, callId: string, summary: string) => event('tool/call', seq, {
+      name: 'supervisor_report_failure', callId, arguments: JSON.stringify({
+        failureSignature: 'resume', summary, hypothesis: 'Cursor gap', ignored: 'PRIVATE_ARGUMENT',
+      }),
+    })
+    const receipt = { accepted: true, failureSignature: 'resume', count: 1, budget: 3, exhausted: false }
+    const events = f.h.root().events
+    events.push(event('agent/inbox/spliced', 2, { inserted: [message] }))
+    expect(projectGuidance(events, runId, 0).revision).toBe(0)
+    events.push(event('user/message', 3, message), event('user/message', 4, message),
+      call(5, 'wrong', 'PRIVATE_BAD'), result(6, 'wrong', { ...receipt, failureSignature: 'other' }),
+      call(7, 'large', '重'.repeat(155)), call(8, 'small', 'Duplicate event'), result(9, 'small', receipt),
+      result(10, 'large', receipt), call(11, 'pending', 'PRIVATE_PENDING'))
+    expect(projectGuidance(events, 'other', 0).revision).toBe(0)
+    expect(projectGuidance(events, runId, 4).revision).toBe(0)
+    f.sync()
+    const view = await f.manager.reviewContext({ ...f.input(), historyBytes: 512 })
+    expect(view.planGuidance).toEqual({ revision: 1, conflicts: 1, latest: { seq: 3, message: '检查重连', nextStep: '验证游标' } })
+    expect(view.workingHistory).toMatchObject({ omitted: 1, entries: [{ seq: 9, hypothesis: 'Cursor gap' }] })
+    expect(view.workingHistory.usedBytes).toBe(Buffer.byteLength(JSON.stringify(view.workingHistory.entries)))
+    expect(JSON.stringify(view)).not.toContain('PRIVATE_')
+    const full = await f.manager.reviewContext(f.input())
+    expect(full.workingHistory.entries.map(e => e.seq)).toEqual([10, 9])
+    expect(full.authority.generation).toBe(0)
+  } finally { await f.h.close() }
+})
+
+it('retains worker negative evidence across later milestones with explicit omissions', async () => {
+  const f = await fixture()
+  try {
+    await f.h.progress({ ...evidence, negativeEvidence: ['Restart reproduced the failure.'],
+      omitted: { ...evidence.omitted, negativeEvidence: 2 } })
+    await f.h.progress(evidence)
+    f.sync()
+    expect((await f.manager.reviewContext(f.input())).workingHistory).toMatchObject({
+      source: 'WORKER_DECLARATION', omitted: 2, entries: [{ kind: 'negativeEvidence', summary: 'Restart reproduced the failure.' }],
+    })
+  } finally { await f.h.close() }
+})

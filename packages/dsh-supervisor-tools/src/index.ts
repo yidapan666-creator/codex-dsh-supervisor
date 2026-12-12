@@ -1,3 +1,4 @@
+import { projectGuidance } from '../run-control-protocol.mjs'
 import { usageSample, meteredCompactions } from '../token-usage.mjs'
 import { installProviderDispatchBoundary, type DispatchRuntime, type DispatchGuard, type DispatchRequest } from './provider-dispatch.js'
 import { reviewIssuesFromEvents } from './review-issues.js'
@@ -1901,6 +1902,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       + 'Use `supervisor_progress` only for bounded milestone changes; it never ends the turn. When a decision is needed, '
       + 'include the structured decision category, impact, blocking state, request, options, and recommendation. '
       + 'For reviewed milestones include reviewEvidence: at most 8 criterion claims, 3 plan changes, 5 negative evidence items, and 8 workspace-relative evidence paths; each text/path is at most 256 characters. Use optional reviewEvidence.issueUpdates (max8) with stable uppercase id (max64), status open/resolved, summary and evidence (nonblank, max256 each). Host returns reviewIssues; reuse its IDs and current revision as expectedRevision for explicit evidenced resolutions before completed handoff. Stale resolution revisions are rejected. If entries are omitted, ask Codex to inspect further status pages and relay the relevant IDs/revisions. Omitting a prior problem never closes it. Always retain failure/not-run/uncertainty facts and explicitly count omitted entries. These are worker claims for independent inspection, not proof of acceptance. '
+      + 'In reviewed mode, planGuidance.revision tracks consumed in-run guidance. Follow its latest nextStep within the original contract. Surface conflicts with a grant or criterion before acting. This never grants authority. '
       + 'In reviewed mode, supervisorTarget in an approved review or accepted milestone is a snapshot of the supervisor’s next expected result. Compare your next milestone against that criterion. Report new plan changes once and flag any previously met criterion that becomes unmet or unknown. This target grants no authority. '
       + 'When a reviewed task reaches a material risk boundary, include a low/medium/high/critical `riskLevel`; high and critical worker-reported risk can wake the supervisor immediately. '
       + '`needsSupervisor` is a migration hint; the runtime policy decides whether the request interrupts immediately or '
@@ -2038,6 +2040,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           progress: { type: 'json' },
           reviewIssues: { type: 'json' },
           supervisorTarget: { type: 'json' },
+          planGuidance: { type: 'json' },
           workspaceChanges: workspaceChangesOutput(),
         },
       },
@@ -2066,7 +2069,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         needsSupervisor: args.needsSupervisor,
         ...args.decision === undefined ? {} : { decision: args.decision },
       }
-      const identity = latestTaskIdentity(events)
+      const boundary = latestTaskIdentityBoundary(events)
+      const identity = boundary?.identity
       let workspaceChanges: WorkspaceChangesEvidence | undefined
       if (identity?.writerMode === 'writer' && identity.runId !== undefined) {
         const cwd = exec.agent.session.header.cwd
@@ -2086,6 +2090,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       return {
         accepted: true as const,
         ...supervisorTarget === undefined ? {} : { supervisorTarget },
+        ...boundary && identity?.executionReviewContract === EXECUTION_CONTRACT && identity.runId
+          ? { planGuidance: projectGuidance(events, identity.runId, boundary.boundarySeq) } : {},
         ...issueView === undefined ? {} : { reviewIssues: { ...issueView, entries: issueView.entries.map(i => ({ ...i })) } },
         progress,
         ...workspaceChanges === undefined ? {} : { workspaceChanges },

@@ -321,3 +321,26 @@ Each entry includes generation/previousGeneration, timestamp, action/source, bou
 The latest 64 entries are retained, newest-first pages of 8 in execution status and `dsh_review_context.decisionHistory`. `recordedCount` counts all recorded transitions, `droppedCount` identifies evicted entries, `remainingCount` counts retained entries after this page, and `startedAfterGeneration` identifies the unrecorded legacy prefix. `NOT_RECORDED` explicitly represents an untouched/legacy state; first mutation starts recording without fabricating prior decisions. Corrupt present history fails closed rather than being treated as absent. This is bounded operational history, not a complete or tamper-evident audit log.
 
 Pass `nextCursor` as read-only `historyCursor` with the same session/run and review event boundary. The cursor binds the persisted history snapshot and identity; another decision invalidates it even if no session event arrived. Reread the first page on conflict. Paging does not mutate authority, reset cadence, redispatch, or invoke a model. New build identity checks prevent a silently mixed installed stack; review context also rejects a Host response lacking history support.
+
+### Reviewed plan revisions and failure history
+
+Read `dsh_review_context` at the latest observation. A new run starts at
+`planGuidance.revision = 0`. To correct the approach, call `dsh_steer` with
+the exact session and run, a self-contained `message` (512 characters max)
+and `planUpdate: {baseRevision: 0, nextStep: "Reproduce resume across two processes"}`.
+The Host checks the current revision under the admission lock and rejects a
+second pending update. Plain steer remains unversioned. A receipt only confirms
+submission. Reobserve until the matching consumed `user/message` appears in
+`planGuidance.latest` with a higher revision. A cancelled inbox entry has no
+effect. A replay with an old base increments conflicts. Reconcile conflicting
+directions against the original objective before proceeding. Root sees this
+projection on accepted progress. Neither projection proves compliance or
+modifies scope, criteria, leases or completion rules.
+
+`workingHistory.entries` combines accepted Root failure reports and milestone
+negative evidence, newest receipt first. The worker owns the hypothesis.
+Verify it against the referenced event before ruling out a cause. The default
+4096-byte UTF-8 JSON array budget can be changed with `historyBytes`
+(512–8192). Up to 24 whole entries fit. Inspect `omitted` for both upstream
+and local omissions. Increase the budget or inspect the source events when
+needed. This limit does not trim the baseline, issues or authority.

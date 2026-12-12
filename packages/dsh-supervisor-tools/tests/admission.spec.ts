@@ -951,3 +951,22 @@ it('run control rejects child ownership and unavailable native cancellation', as
   await expect(h.coordinator.controlRun(controlCommand('cancel'))).rejects.toMatchObject({ code: 'CONTROL_REJECTED' })
   expect(h.controlCalls).toEqual([])
 })
+
+it('serializes reviewed plan corrections and rejects a pending or stale base revision', async () => {
+  const h = harness({ running: true })
+  const text = request().prompt.replace('"writerMode":"read_only"', '"writerMode":"read_only","supervisionMode":"reviewed"')
+  h.events.push({ type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text }] } })
+  h.runtime.apiProxy.sessions.prompt = async input => {
+    h.pending.push({ id: 'plan', content: input.payload.content })
+    return { result: { ok: true, value: { accepted: true } } }
+  }
+  const command = { schemaVersion: 1, sessionId: 's1', runId: firstRunId, action: 'steer', message: 'Check resume.',
+    planUpdate: { baseRevision: 0, nextStep: 'Replay fixture.' } } as const
+  const outcomes = await Promise.allSettled([h.coordinator.controlRun(command), h.coordinator.controlRun(command)])
+  expect(outcomes.map(x => x.status)).toEqual(['fulfilled', 'rejected'])
+  expect(h.pending).toHaveLength(1)
+  h.events.push({ type: 'user/message', seq: 2, time: 2, data: h.pending.shift()! })
+  await expect(h.coordinator.controlRun(command)).rejects.toMatchObject({ code: 'CONTROL_REJECTED' })
+  await expect(h.coordinator.controlRun({ ...command, planUpdate: { ...command.planUpdate, baseRevision: 1 } })).resolves.toMatchObject({ accepted: true })
+  await expect(h.coordinator.controlRun({ ...command, message: '<dsh-supervised-task>' })).rejects.toThrow()
+})
