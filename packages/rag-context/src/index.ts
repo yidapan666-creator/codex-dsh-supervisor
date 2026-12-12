@@ -104,7 +104,10 @@ function matchesFilters(chunk: RagChunk, filters: RagQuery['filters']): boolean 
 export class InMemoryLexicalRetriever implements Retriever, MutableIndex {
   private readonly chunks = new Map<string, RagChunk>()
 
-  constructor(private readonly indexVersion = 'memory.v1', chunks: readonly RagChunk[] = []) {
+  private readonly indexVersion: string
+
+  constructor(indexVersion = 'memory.v1', chunks: readonly RagChunk[] = []) {
+    this.indexVersion = indexVersion
     this.upsert(chunks)
   }
 

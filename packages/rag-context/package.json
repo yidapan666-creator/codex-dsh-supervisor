@@ -2,7 +2,7 @@
   "name": "@dsh-gate/rag-context",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone, unconnected retrieval primitives for future DSH context experiments",
+  "description": "Local ranking primitives for evidence-checked DSH project notes",
   "license": "MIT",
   "type": "module",
   "dependencies": {

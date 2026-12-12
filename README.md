@@ -98,7 +98,7 @@ Reconnect uses the durable `sessionId`, `runId`, request receipt, and observatio
 - `@dsh-gate/supervisor-tools` — Host-side admission, handoff, Git scope, budget, and execution enforcement.
 - `@dsh-gate/decision-policy` — versioned intervention policy with explain, dry-run, and shadow evaluation.
 - `@dsh-gate/run-journal` — bounded, atomic, model-free terminal run records.
-- `@dsh-gate/rag-context` — standalone retrieval contracts and ranking baseline; not connected to live supervision.
+- `@dsh-gate/rag-context` — ranks verified project notes for local retrieval. Notes are never injected into live sessions automatically.
 
 Only the thin `@yidapan666/dsh-gate` installer is published to npm. It downloads an immutable, checksummed GitHub Release. npm, offline bundles, and source installs provide the same workflow when they target the same version; pushing `main` alone does not publish a release.
 
@@ -107,3 +107,14 @@ Only the thin `@yidapan666/dsh-gate` installer is published to npm. It downloads
 ## Documentation
 
 [Deployment](DEPLOYMENT.md) · [Distribution](docs/distribution.md) · [Protocol](docs/protocol.md) · [Chinese quickstart](docs/quickstart-zh.md) · [Manual E2E](docs/manual-e2e.md) · [Decision policy and RAG research](docs/decision-policy-and-rag-research.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+
+### Project memory and candidate checks
+
+After building, run `pnpm memory:check` and `pnpm memory:search "会话恢复"`.
+The [project notes](docs/project-memory-zh.md) include specific observations,
+reproduction commands, expiry dates and source fingerprints. Search excludes
+expired or changed evidence. Read omissions and recheck the source before
+acting. This local lookup does not grant authority or update a running task.
+See the [isolated DSH 0.3 SDK probe](docs/dsh-03-validation-zh.md) before
+testing a candidate outside the pinned Gate runtime.
