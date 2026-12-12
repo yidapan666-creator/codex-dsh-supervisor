@@ -1,3 +1,4 @@
+import { projectMemory, renderMemory } from '../../dsh-supervisor-tools/working-memory.mjs'
 import { z } from 'zod'
 import {
   executionBriefSchema, finalReviewSchema, observationSchema, progressHeartbeatSchema,
@@ -31,6 +32,7 @@ export const reviewContextSchema = z.object({
   schemaVersion: z.literal(1), modelCallsUsed: z.literal(0),
   sessionId: z.string().min(1).max(512), runId: z.string().uuid(), asOfSeq: count,
   admissionBoundarySeq: count,
+  workingMemory: z.object({ revision: count, conflicts: count, markdown: z.string().max(6000) }).strict().optional(),
   planGuidance: z.object({ revision: count, conflicts: count, latest: z.object({
     seq: count, message: z.string().max(512), nextStep: z.string().max(384),
   }).strict().optional() }).strict(),
@@ -143,7 +145,10 @@ export function buildReviewContext(snapshot: TaskRuntimeState, authority: Execut
     entries.push(entry)
     usedBytes += cost
   }
+  const memory = projectMemory(snapshot.events, packet.sessionId, packet.runId, boundary)
   return reviewContextSchema.parse({
+    ...(memory.revision ? { workingMemory: { revision: memory.revision, conflicts: memory.conflicts,
+      markdown: renderMemory(packet.runId, memory.entries.at(-1)) } } : {}),
     planGuidance: projectGuidance(snapshot.events, packet.runId, boundary),
     workingHistory: { source: 'WORKER_DECLARATION', entries, omitted, budgetBytes, usedBytes },
     schemaVersion: 1, modelCallsUsed: 0, sessionId: input.sessionId, runId: input.runId, asOfSeq,

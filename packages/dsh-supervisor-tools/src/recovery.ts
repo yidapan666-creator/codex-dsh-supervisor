@@ -112,6 +112,7 @@ const MUTATING_TOOLS: Record<string, { pathKey: string; mutatingCommands?: Reado
 }
 const CLASSIFIED_NON_MUTATING_TOOLS = new Set([
   'read', 'view', 'grep', 'glob', 'find', 'ls',
+  'supervisor_memory_read', 'supervisor_memory_update',
   'supervisor_progress', 'supervisor_handoff', 'supervisor_report_failure', 'supervisor_review',
 ])
 function cleanLabel(value: string, max: number): string | undefined {

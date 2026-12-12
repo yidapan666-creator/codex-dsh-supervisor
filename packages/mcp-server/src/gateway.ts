@@ -1,3 +1,5 @@
+import { readProject } from '../../dsh-supervisor-tools/project-memory.mjs'
+import { runMemory, memoryHistoryAddress } from './shared-memory.js'
 import { type ExecutionControlInput, type ExecutionState } from './execution-control.js'
 import { projectPlanCheck, routePlanCheck } from './plan-check.js'
 import { buildReviewContext, reviewContextInputSchema, type ReviewContextInput, type ReviewContext } from './review-context.js'
@@ -634,6 +636,7 @@ export class GatewayManager {
 
   async task(input: SessionAddress & {
     requestId?: string | undefined
+    rationale?: string | undefined
     objective: string
     writerMode?: 'writer' | 'read_only' | undefined
     reviewWatchPaths?: string[] | undefined
@@ -738,6 +741,7 @@ export class GatewayManager {
     }
     const requestDigest = createHash('sha256').update(JSON.stringify({
       sessionId,
+      rationale: input.rationale,
       objective: input.objective,
       writerMode,
       // Preserve the pre-supervision-mode digest for omitted/default calls so
@@ -797,7 +801,19 @@ export class GatewayManager {
     }
 
     const runId = randomUUID()
+    // The admission digest covers caller input. Mutable files are sampled
+    // once and the durable winning packet always supplies the receipt.
+    const previous = alreadyVisible ? taskPacketEntries(snapshot.events).find(({ packet }) =>
+      packet.schemaVersion === 2 && packet.requestId === requestId)?.packet : undefined
+    const parent = parentEntry?.packet.schemaVersion === 2 && input.parentRunId
+      ? runMemory(snapshot.events, { sessionId, runId: input.parentRunId }) : undefined
+    const sharedContext = alreadyVisible
+      ? previous?.schemaVersion === 2 ? previous.sharedContext : undefined
+      : { ...await readProject(snapshot.cwd), origin: input.parentRunId ? 'RECOVERY_CONTINUATION' : 'CODEX_TASK',
+          rationale: input.rationale,
+          ...(parent && 'markdown' in parent && parent.revision ? { parentCheckpoint: parent.markdown } : {}) }
     const packet = taskPacketV2Schema.parse({
+      sharedContext,
       schemaVersion: 2,
       instructionProfile: TASK_INSTRUCTION_PROFILE,
       sessionId,
@@ -859,6 +875,8 @@ export class GatewayManager {
       return {
         schemaVersion: 1,
         hostInstanceId: refreshed.hostInstanceId,
+        ...(admittedPacket?.schemaVersion === 2 && admittedPacket.sharedContext ? { sharedContext: admittedPacket.sharedContext }
+          : !receipt.reconciled && receipt.runId === runId ? { sharedContext: packet.sharedContext } : {}),
         sessionId,
         taskId: sessionId,
         requestId,
@@ -1463,6 +1481,13 @@ export class GatewayManager {
       throw new Error(`stale run ${runId}; active run is ${observation.runId}`)
     }
     return observation
+  }
+
+  async memory(input: { sessionId: string; runId: string; asOfSeq?: number | undefined; beforeRevision?: number | undefined; limit?: number | undefined }, history = false) {
+    const address = memoryHistoryAddress.parse(input)
+    const connection = await this.locate(address.sessionId)
+    const snapshot = await connection.refreshSession(address.sessionId)
+    return runMemory(snapshot.events, address, history)
   }
 
   async reviewContext(input: ReviewContextInput): Promise<ReviewContext> {

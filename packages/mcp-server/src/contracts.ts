@@ -575,7 +575,18 @@ export type ExecutionBriefInput = z.infer<typeof executionBriefInputSchema>
 export type ExecutionBrief = z.infer<typeof executionBriefSchema>
 
 /** Public success receipt returned after Host-side atomic task admission. */
+const sharedContextSchema = z.object({
+  origin: z.enum(['CODEX_TASK', 'RECOVERY_CONTINUATION']),
+  rationale: z.string().max(768).optional(),
+  agreement: z.string().max(3000),
+  state: z.enum(['checked', 'absent', 'unavailable']),
+  notes: z.array(z.string().max(4096)).max(16),
+  excluded: z.number().int().nonnegative(), omitted: z.number().int().nonnegative(),
+  parentCheckpoint: z.string().max(6000).optional(),
+}).strict()
+
 export const taskAdmissionReceiptSchema = z.object({
+  sharedContext: sharedContextSchema.optional(),
   schemaVersion: z.literal(1),
   hostInstanceId: z.string().min(1).max(512),
   sessionId: z.string().min(1).max(512),
@@ -628,6 +639,7 @@ export const taskPacketV1Schema = z.object({
 }).strict()
 
 export const taskPacketV2Schema = z.object({
+  sharedContext: sharedContextSchema.optional(),
   schemaVersion: z.literal(2),
   /** Deterministic supervisor instruction profile pinned when this run was admitted. */
   instructionProfile: z.literal('engineering-v1').optional(),

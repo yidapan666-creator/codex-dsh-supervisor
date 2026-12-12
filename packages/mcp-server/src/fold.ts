@@ -272,6 +272,7 @@ const MAX_ACTIVITY_TOOL_NAMES = 32
 const CLASSIFIED_NON_MUTATING_TOOLS = new Set([
   'read', 'view', 'grep', 'glob', 'find', 'ls',
   'run_code',
+  'supervisor_memory_read', 'supervisor_memory_update',
   'supervisor_progress', 'supervisor_handoff', 'supervisor_report_failure', 'supervisor_review',
 ])
 

@@ -123,7 +123,7 @@ export function allowedDuringReview(name: string, args: unknown, isRoot: boolean
   if (name === 'report') return !isRoot
   if (name === 'interrupt_agent') return isRoot
   if (!isRoot) return false
-  if (['supervisor_review', 'supervisor_progress', 'supervisor_report_failure'].includes(name)) return true
+  if (['supervisor_memory_read', 'supervisor_memory_update', 'supervisor_review', 'supervisor_progress', 'supervisor_report_failure'].includes(name)) return true
   return name === 'supervisor_handoff'
     && ['blocked', 'major_checkpoint', 'escalation_required', 'failed'].includes(String(object(args).status))
 }

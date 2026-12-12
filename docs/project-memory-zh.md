@@ -47,17 +47,19 @@
 
 复核日 2027-03-01
 
-结论 重连先取当前 run 的 asOfSeq，再读 dsh_review_context.workingHistory。按失败签名和假设找已做过的实验，检查反证后决定下一步。
+结论 重连用 dsh_memory_read 取任务来源、规则和 Root 最新工作记录，再按当前 run 的 asOfSeq 读 dsh_review_context.workingHistory。按失败签名核对已做过的实验及反证。
 
 依据 supervisor_report_failure 的输入和成功回执必须匹配，未返回、跨轮或签名错误的调用不进入历史。negativeEvidence 保留在后续里程碑之后。两者都来自工作模型，失败次数本身无法排除一个原因。
 
-验证 运行 `pnpm exec vitest run packages/mcp-server/tests/review-context.spec.ts`。512 字节用例省略较长中文条目并保留短条目，默认 4096 字节能取回两条。omitted 大于零时扩大到 8192 或查对应原始事件。
+验证 运行 `pnpm exec vitest run packages/mcp-server/tests/review-context.spec.ts packages/mcp-server/tests/shared-memory.spec.ts`。512 字节用例省略较长中文条目并保留短条目，默认 4096 字节能取回两条。omitted 大于零时扩大到 8192 或查对应原始事件。
 
 失效条件 更改工具回执、压缩策略或预算算法后重测。historyBytes 仅约束 entries 数组，不限制整份交接报告。
 
-- 证据 packages/mcp-server/src/review-context.ts e0d07f05f78fb952a51b366d3be70de2d5bd7430a39deb9bd99c7b682118618d
-- 证据 packages/mcp-server/src/fold.ts 4265f25c73bf246f7ba77a2f9442c86302f9a3ad459bb6291195b0e981d2f41c
+- 证据 packages/mcp-server/src/review-context.ts b839efa521bd8f01b9d5c4fd2552d55ffff63051db7d9655bbc60615835a88e2
+- 证据 packages/mcp-server/src/fold.ts b88f42e9d6e1513234ff0f96e2da950e262dd082e224eac85d51be2d790c3e6e
 - 证据 packages/mcp-server/tests/review-context.spec.ts c3502d609660d932c7c1878bd27a16eafc27de90fdd68032859c8c44d43a4826
+- 证据 packages/mcp-server/src/shared-memory.ts 79dba180ad719cc6d887548c15107da27f429d9818dd60498d76e9a42447c2be
+- 证据 packages/mcp-server/tests/shared-memory.spec.ts 110cd33c28ffe2086bc60fde78adb033e9ba48e1081c0ac83a3d8ef1ec1a4eca
 
 ## 动态检查何时需要监督模型介入
 
