@@ -796,3 +796,22 @@ describe('failure reporting', () => {
     expect(tail).not.toContain('hunter2')
   })
 })
+
+import { hostWatchEnvironment } from '../dsh-gate-lib.mjs'
+import { EventEmitter } from 'node:events'
+
+describe('Host watch preflight', () => {
+  it('closes a failed probe and uses child-only polling on async and sync failures', async () => {
+    let closed = false
+    const watcher = Object.assign(new EventEmitter(), { close() { closed = true } })
+    queueMicrotask(() => watcher.emit('error', new Error('EMFILE')))
+    expect(await hostWatchEnvironment(() => watcher, '.', {}, 'darwin')).toEqual({
+      CHOKIDAR_USEPOLLING: '1', CHOKIDAR_INTERVAL: '1500',
+    })
+    expect(closed).toBe(true)
+    const fail = () => { throw new Error('EMFILE') }
+    expect(await hostWatchEnvironment(fail, '.', { CHOKIDAR_INTERVAL: '800' }, 'darwin')).toMatchObject({ CHOKIDAR_INTERVAL: '800' })
+    expect(await hostWatchEnvironment(fail, '.', { CHOKIDAR_USEPOLLING: 'false' }, 'darwin')).toEqual({})
+    expect(await hostWatchEnvironment(fail, '.', {}, 'linux')).toEqual({})
+  })
+})

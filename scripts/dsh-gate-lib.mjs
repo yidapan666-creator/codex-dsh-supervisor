@@ -914,3 +914,26 @@ export function hostLaunchArgv({ dshBin, hostUrl = DEFAULT_HOST_URL }) {
   const { hostname, port } = localHostAddress(hostUrl)
   return [process.execPath, dshBin, 'web', '--host', hostname, '--port', port, '--no-open']
 }
+
+// In restricted macOS sessions fs.watch can succeed, then emit EMFILE on
+// the next tick. Detect that before the Host advertises a transient success.
+export async function hostWatchEnvironment(watch, directory, env = process.env, platform = process.platform) {
+  if (platform !== 'darwin' || env.CHOKIDAR_USEPOLLING !== undefined) return {}
+  const fallback = { CHOKIDAR_USEPOLLING: '1', CHOKIDAR_INTERVAL: env.CHOKIDAR_INTERVAL ?? '1500' }
+  return new Promise(resolve => {
+    let watcher
+    let timer
+    function finish(error) {
+      clearTimeout(timer)
+      watcher?.close()
+      resolve(error ? fallback : {})
+    }
+    try {
+      watcher = watch(directory, () => {})
+      timer = setTimeout(finish, 100)
+      watcher.once('error', finish)
+    } catch (error) {
+      finish(error)
+    }
+  })
+}
