@@ -49,6 +49,9 @@ try {
     assert.equal(tool(name)?.annotations?.readOnlyHint, true, 'Expected read-only ' + name)
   }
   assert.ok(tool('dsh_task')?.outputSchema?.properties?.sharedContext)
+  const brief = tool('dsh_task').inputSchema.properties.executionBrief.properties
+  assert.ok(brief.reviewEverySteps && brief.workstreams.items.properties.components)
+  assert.ok(tool('dsh_task').outputSchema.properties.boardKey)
   assert.ok(tool('dsh_recover')?.outputSchema?.properties?.resumeMemory)
   const call = (name, args) => request('tools/call', { name, arguments: args })
   const runs = await call('dsh_runs', {})

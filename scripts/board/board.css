@@ -75,3 +75,11 @@ header{margin-bottom:14px}#work,.grid{grid-template-columns:1fr;gap:12px}aside{p
 #list{max-height:175px}.task{padding:7px 10px}.task small{margin-top:3px}.task b{-webkit-line-clamp:1}
 #summary,.box,#feed{padding:16px}h1{font-size:19px}details{padding-left:34px}.role{width:26px;padding:0;line-height:26px}details:before{left:13px}summary{padding:12px}.route{gap:5px}.sync{gap:7px}.sync button{padding:6px}time{margin-left:0}
 }
+
+.checks{padding:0;margin-top:12px}
+.checks:before,.spec details:before{display:none}
+.spec{max-width:960px}
+.spec article{margin:18px 0}
+.spec hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.spec details{padding-left:0}
+.spec summary{padding-right:36px}

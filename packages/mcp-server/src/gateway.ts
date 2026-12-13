@@ -678,7 +678,9 @@ export class GatewayManager {
       }
       writerMode = parentEntry.packet.writerMode
     }
-    let supervisionMode = resolveSupervisionMode(writerMode, input.supervisionMode)
+    const detailed = input.executionBrief?.reviewEverySteps !== undefined
+      || input.executionBrief?.workstreams.some(s => s.components !== undefined)
+    let supervisionMode = resolveSupervisionMode(writerMode, input.supervisionMode ?? (detailed ? 'reviewed' : undefined))
     let terminalReviewContract = supervisionMode === 'reviewed' ? 'criteria-v1' as const : undefined
     if (writerMode === 'writer' && this.knownUrls.length !== 1) {
       throw new Error('writer admission requires exactly one configured DSH Host; use read_only or isolate each writer in an independent worktree and single-Host deployment')
@@ -740,6 +742,9 @@ export class GatewayManager {
         terminalReviewContract = parentEntry.packet.terminalReviewContract
       }
     }
+    if (detailed && (supervisionMode !== 'reviewed' || terminalReviewContract !== 'criteria-v1')) {
+      throw new Error('components and reviewEverySteps require reviewed supervision with criteria-v1')
+    }
     const requestDigest = createHash('sha256').update(JSON.stringify({
       sessionId,
       rationale: input.rationale,
@@ -747,7 +752,7 @@ export class GatewayManager {
       writerMode,
       // Preserve the pre-supervision-mode digest for omitted/default calls so
       // ambiguous admissions created before this upgrade remain reconcilable.
-      supervisionMode: input.supervisionMode,
+      supervisionMode: detailed ? supervisionMode : input.supervisionMode,
       reviewWatchPaths,
       provider: input.provider,
       model: input.model,
@@ -876,6 +881,7 @@ export class GatewayManager {
       return {
         schemaVersion: 1,
         hostInstanceId: refreshed.hostInstanceId,
+        boardKey: createHash('sha256').update(refreshed.hostInstanceId + ':' + receipt.runId).digest('hex').slice(0, 20),
         ...(admittedPacket?.schemaVersion === 2 && admittedPacket.sharedContext ? { sharedContext: admittedPacket.sharedContext }
           : !receipt.reconciled && receipt.runId === runId ? { sharedContext: packet.sharedContext } : {}),
         sessionId,
@@ -892,6 +898,8 @@ export class GatewayManager {
         instructionProfile: TASK_INSTRUCTION_PROFILE,
         executionBrief: {
           source: executionBrief.source,
+          ...(executionBrief.reviewEverySteps === undefined ? {} : { reviewEverySteps: executionBrief.reviewEverySteps }),
+          criterionCount: executionBrief.workstreams.reduce((n, stream) => n + stream.doneWhen.length, 0),
           workstreamCount: executionBrief.workstreams.length,
           workstreamIds: executionBrief.workstreams.map(stream => stream.id),
         },

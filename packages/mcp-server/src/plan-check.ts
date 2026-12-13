@@ -55,7 +55,7 @@ export function projectPlanCheck(
   }
   for (const event of events) {
     if (event.seq <= lastEvidence || event.type !== 'step/end') continue
-    if (++check.stepsSinceEvidence % REVIEW_STEP_INTERVAL === 0) check.stepCheckpointSeq = event.seq
+    if (++check.stepsSinceEvidence % (packet.executionBrief.reviewEverySteps ?? REVIEW_STEP_INTERVAL) === 0) check.stepCheckpointSeq = event.seq
   }
   return check
 }

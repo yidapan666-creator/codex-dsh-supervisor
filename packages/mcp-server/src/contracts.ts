@@ -563,13 +563,51 @@ function validateExecutionBrief(value: ExecutionBriefFields, context: z.Refineme
   }
 }
 
+// Input-only. Each component becomes one independently addressable doneWhen.
+const partText = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\r\n]+$/)
+const componentSchema = z.object({
+  name: partText(48).regex(/^[^\[\]]+$/),
+  purpose: partText(80),
+  interfaces: partText(100),
+  target: partText(120),
+  verify: partText(104),
+}).strict()
+const componentStream = workstreamSchema.extend({
+  components: z.array(componentSchema).min(1).max(7).optional()
+    .describe('Reviewed tasks. One per independently verifiable part. Existing doneWhen items plus components must fit eight slots.'),
+}).superRefine((stream, ctx) => {
+  if (!stream.components) return
+  if (stream.doneWhen.length + stream.components.length > 8) {
+    ctx.addIssue({ code: 'custom', path: ['components'], message: 'doneWhen plus components exceeds 8; split this workstream' })
+  }
+  const seen = new Set<string>()
+  for (const [i, component] of stream.components.entries()) {
+    const key = component.name.normalize('NFKC').toLowerCase()
+    if (seen.has(key)) ctx.addIssue({ code: 'custom', path: ['components', i, 'name'], message: 'duplicate component name in workstream' })
+    seen.add(key)
+  }
+  if (!stream.outcome.trim() || stream.doneWhen.some(item => !item.trim())) {
+    ctx.addIssue({ code: 'custom', message: 'component work needs a nonblank outcome and system checks' })
+  }
+})
+
 const executionBriefFields = {
+  reviewEverySteps: z.number().int().min(1).max(48).optional()
+    .describe('Reviewed only. Completed steps without fresh progress evidence before a reminder. Default 12. Does not affect risk triggers or permissions.'),
   workstreams: z.array(workstreamSchema).min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
   integration: z.array(z.string().min(1).max(512)).min(1).max(12),
 }
 
 /** Codex-authored semantic decomposition accepted by dsh_task. */
-export const executionBriefInputSchema = z.object(executionBriefFields).strict().superRefine(validateExecutionBrief)
+export const executionBriefInputSchema = z.object({
+  ...executionBriefFields,
+  workstreams: z.array(componentStream).min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
+}).strict().superRefine((value, context) => {
+  validateExecutionBrief(value, context)
+  if (value.workstreams.some(s => s.components) && value.integration.some(item => !item.trim())) {
+    context.addIssue({ code: 'custom', path: ['integration'], message: 'component work needs nonblank integration checks' })
+  }
+})
 
 /** Durable form, including whether Codex supplied a decomposition or the gateway used one-stream fallback. */
 export const executionBriefSchema = z.object({
@@ -592,6 +630,7 @@ const sharedContextSchema = z.object({
 }).strict()
 
 export const taskAdmissionReceiptSchema = z.object({
+  boardKey: z.string().regex(/^[0-9a-f]{20}$/).optional().describe('Local board fragment #run=<boardKey>. No Host credential or control authority.'),
   sharedContext: sharedContextSchema.optional(),
   schemaVersion: z.literal(1),
   hostInstanceId: z.string().min(1).max(512),
@@ -610,6 +649,8 @@ export const taskAdmissionReceiptSchema = z.object({
   instructionProfile: z.literal('engineering-v1'),
   executionBrief: z.object({
     source: z.enum(['CODEX_COMPILED', 'SINGLE_STREAM_FALLBACK']),
+    reviewEverySteps: executionBriefFields.reviewEverySteps,
+    criterionCount: z.number().int().min(1).max(40).optional(),
     workstreamCount: z.number().int().min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
     workstreamIds: z.array(z.string().regex(/^[A-Z][A-Z0-9_-]{0,15}$/))
       .min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),

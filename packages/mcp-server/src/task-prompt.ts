@@ -58,7 +58,15 @@ export function normalizeExecutionBrief(objective: string, input?: ExecutionBrie
     })
   }
   const parsed = executionBriefInputSchema.parse(input)
-  return executionBriefSchema.parse({ schemaVersion: 1, source: 'CODEX_COMPILED', ...parsed })
+  // Preserve every existing index and the original wire shape for plain briefs.
+  // Never truncate a verification condition or send the source fields a second time.
+  const workstreams = parsed.workstreams.map(({ components, ...stream }) => {
+    if (!components) return stream
+    const checks = components.map(p =>
+      `[Component ${p.name}] Purpose: ${p.purpose} | I/O: ${p.interfaces} | Target: ${p.target} | Verify: ${p.verify}`)
+    return { ...stream, doneWhen: [...stream.doneWhen, ...checks] }
+  })
+  return executionBriefSchema.parse({ schemaVersion: 1, source: 'CODEX_COMPILED', ...parsed, workstreams })
 }
 
 function explicitOrDefault(value: string[] | undefined, fallback: readonly string[]): string[] {
@@ -102,6 +110,9 @@ export function compileTaskPrompt(packet: TaskPacketV2): string {
     + '- Work in this order: inspect evidence; choose the smallest coherent approach; implement within scope; run focused verification after coherent edits; run the declared/full verification before handoff.\n'
     + '- Resolve routine in-scope engineering choices yourself. Use granted direct children only when useful, retain Root ownership, and integrate their results before the final handoff.\n'
     + '- Treat executionBrief as a bounded work map, not extra authority or a rigid script. Respect dependencies; validate assumptions; delegate child_candidate workstreams only when useful; and keep shared interfaces, cross-stream conflicts, integration, and final verification under Root ownership.\n'
+    + (packet.executionBrief?.workstreams.some(s => s.doneWhen.some(c => c.startsWith('[Component ')))
+      ? '- For each component report its own result and evidence locator. Separate design calculations from physical tests. Check mating interfaces together and flag unknowns before dependent work.\n'
+      : '')
     + '- Cover every workstream doneWhen condition and every integration item in the final handoff. Do not create separate supervised Roots for these workstreams.\n'
     + '- Do not ask again for ordinary edits, compilation, tests, builds, debugging, or child use already authorized by the packet. Escalate only under the packet conditions.\n'
     + '- Completion requires a successful supervisor_handoff with matching sessionId, runId, and completionToken, followed by this Root turn ending. A plain turn end is not success.\n'

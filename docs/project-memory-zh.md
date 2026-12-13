@@ -70,14 +70,14 @@
 
 结论 检查 planCheck 的 reportedRegression、reportedChange 和 stepCheckpointSeq。一个已满足的条件退回 unknown 或 unmet 时，应先核对原始 doneWhen 和新证据。
 
-依据 同一条件由工作流 ID 和 doneWhenIndex 确定。连续 12 个已结束步骤没有相关状态变化即可触发检查。压缩摘要、自动恢复的上下文、改写里程碑文案或更新无关工作流都不会自动推迟检查。触发条件不证明偏航。
+依据 同一条件由工作流 ID 和 doneWhenIndex 确定。按 executionBrief.reviewEverySteps 设置的间隔提醒（1 至 48，默认 12），只计算没有相关状态变化的已结束步骤。压缩摘要、自动恢复的上下文、改写里程碑文案或更新无关工作流都不会自动推迟检查。触发条件不证明偏航。
 
 验证 运行 `pnpm exec vitest run packages/mcp-server/tests/plan-check.spec.ts`，复核续期和 MCP 重连后能重建条件回退，且不重复发送任务。
 
 失效条件 改动步数间隔、事件边界、条件标识或监督决策优先级后，重新核验正常长任务的误报场景。
 
-- 证据 packages/mcp-server/src/plan-check.ts 2d96edf17ab3e0ea331935c7aca320242951eb5a5c9058b63f33bbe98deb9078
-- 证据 packages/mcp-server/tests/plan-check.spec.ts 2c21866334b6a477023535c7122ef22e1e00b2b4d6853fc4f38bb0ea15f618af
+- 证据 packages/mcp-server/src/plan-check.ts 73770e7fce61c34dd22486ef608cb36854394ea2586b26d5eb2167adaa8b31ac
+- 证据 packages/mcp-server/tests/plan-check.spec.ts e54c74b10dd64f9770a2a68cb0bfdcde4587399267a700ab7edc31039bd2b360
 
 ## macOS 上 Host 握手成功后退出
 
@@ -96,3 +96,23 @@
 - 证据 scripts/dsh-gate-lib.mjs fab196042c55002d0e029ba3a945cc061964c53be188977c89f9ebe223a056d0
 - 证据 scripts/dsh-gate.mjs 2e5b6fcf7729ae8aa4488d9c5aec266c4815b17dc55093ba1cc764e4b994824c
 - 证据 scripts/tests/dsh-gate-lib.spec.ts ad2044dd226719d3658782c8d0b2c43abfb367cbea4923ad6cb7dccf197a02bf
+
+## 多部件任务下发和逐项验收
+
+核验日 2026-12-13
+
+复核日 2027-03-01
+
+结论 多部件任务在 reviewed 下为每个可独立验证的部件填写 components，注明用途、接口、目标和验证方法，同时保留整体验收项。简单任务可以省略。
+
+依据 编译器在原 doneWhen 之后按序追加部件条件。X65 样例四组共十八项。即使所有整机条件都满足，缺计量轮证据仍不能按 criteria-v1 成功交接。内容真实性由监督端复核。
+
+验证 运行 `node scripts/compile-brief.mjs config/examples/x65.brief.json` 和 component-brief.spec.ts，确认下标稳定、超额拒绝、重复下发可对账。
+
+失效条件 修改编译格式、条件索引、工作组上限、终审覆盖检查或旧版本适配后，重跑样例与漏项测试。
+
+- 证据 packages/mcp-server/src/task-prompt.ts c2fd9555fb6ba4acb75c2ddfe8c69c851dcb3414f2697c53f899e97b71375143
+- 证据 packages/mcp-server/src/contracts.ts eb8eefdd43462b299ccfa9056d5cfa0d19d6908563901cecb2d40834c66166ef
+- 证据 packages/mcp-server/tests/component-brief.spec.ts da544f16357cb3ed3fb7197d115dde864d04a7b561c23355a0b3118b78bc12ab
+- 证据 packages/dsh-supervisor-tools/src/review-evidence.ts ddb0b3ce377a156bbb6d61a550d2881fc01669d24c2fbee7aba2f796971067e6
+- 证据 docs/component-brief-zh.md 1518137ae4be35c715f03ac7320c11f45da8e7b87ec2a28e906a318065c11bdf

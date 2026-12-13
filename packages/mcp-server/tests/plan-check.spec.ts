@@ -93,6 +93,22 @@ describe('same-run plan checks', () => {
     } finally { await h.close() }
   })
 
+  it('honors the same custom reminder in wait and read-only review context', async () => {
+    const { h, grant, wait, steps, manager } = await fixture()
+    try {
+      const message = h.root().events[0]!.data as {content: Array<{text:string}>}
+      message.content[0]!.text = message.content[0]!.text.replace('"workstreams":', '"reviewEverySteps":3,"workstreams":')
+      await grant()
+      steps(2)
+      expect((await wait()).status).toBe('WAITING')
+      steps(1)
+      const observed = await wait()
+      expect(observed.decision?.reasonCode).toBe('PLAN_EVIDENCE_DUE')
+      expect((await manager.reviewContext({...h.address,asOfSeq:observed.asOfSeq})).planCheck).toEqual(observed.planCheck)
+      expect((await wait(observed.asOfSeq)).status).toBe('WAITING')
+    } finally { await h.close() }
+  })
+
   it('counts completed steps, ignores stream volume, and suppresses a delivered reminder until a new interval', async () => {
     const { h, grant, wait, steps } = await fixture()
     try {

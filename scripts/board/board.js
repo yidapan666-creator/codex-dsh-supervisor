@@ -18,10 +18,19 @@ const demo = {id:'demo',label:'修复任务列表的分页重复问题',status:'
   items:steps.map(([sender,title,message,field],i)=>({id:'step'+i,sender,receiver:sender==='root'?'codex':'root',title,message,fields:field?[field]:[]}))}
 let runs = [], selected, preview = location.hash === '#demo', paused = false, refreshing = false
 let rendered, previousId, pinned = false
+function readFragment() {
+  const key = /^#run=([a-f0-9]{20})$/.exec(location.hash)?.[1]
+  pinned = Boolean(key)
+  selected = key
+  preview = location.hash === '#demo'
+  $('search').value = ''
+}
+readFragment()
+window.addEventListener('hashchange', () => { readFragment(); draw() })
 function draw() {
   const query = $('search').value.trim().toLowerCase()
   const visible = runs.filter(r => r.label.toLowerCase().includes(query))
-  if (!pinned || !visible.some(r => r.id === selected)) selected = visible[0]?.id
+  if (!pinned) selected = visible[0]?.id
   const r = preview ? demo : visible.find(r => r.id === selected)
   $('count').textContent = visible.length
   $('demo').textContent = preview ? '返回实况' : '示例回放'
@@ -34,19 +43,25 @@ function draw() {
   rendered = key
   previousId = r?.id
   if (!r) {
-    $('summary').textContent = '暂无可显示的任务。可以点「示例回放」查看完整协作过程。'
+    $('summary').textContent = pinned ? '当前未找到指定任务，正在等待同步。也可在左侧切换任务。' : '暂无可显示的任务。可以点「示例回放」查看完整协作过程。'
     $('feed').replaceChildren()
     return
   }
   const accepted = r.verdict
   const badge = r.status === 'COMPLETED'?'ok':r.status==='WAITING'?'':'warn'
   const info = [r.source, (r.missing?'可读 ':'')+r.items.length+' 条交互', accepted || '未见独立验收记录']
+  if (r.criteria?.length) info.push(r.criteria.length+' 项验收条件')
   if (r.reviews != null) info.push(r.reviews+' 次监督决策')
   if (r.rootTokens != null) info.push('DSH Root '+r.rootTokens.toLocaleString('en-US')+' tokens（含缓存）')
+  const showChecks = same && $('summary').querySelector('#criteria[open]')
   $('summary').innerHTML = (preview ? '<div class="demo">示例回放 · 以下为虚构对话，不计入实际任务和用量。</div>':'')+
     '<div class="meta"><span class="badge '+badge+'">'+esc(state(r))+'</span>'+info.map(t=>'<span>'+esc(t)+'</span>').join('')+'</div><h1>'+esc(r.label)+'</h1>'+
     '<p class="note">'+(r.mode==='legacy'?'旧版历史，可能只有下发和交接。':'')+(r.historyUnavailable?'监督决策历史不完整。':'')+
     (r.missing?'另有 '+r.missing+' 条记录未展示。':'')+'点击消息查看摘要与验收条件。长文本已截取。</p>'
+  if (r.criteria?.length) {
+    $('summary').innerHTML += '<details class="checks" id="criteria"'+(showChecks?' open':'')+'><summary>查看任务规范 · 点击展开</summary><div class="body">'+
+      r.criteria.map(c => '<div class="line"><span>'+esc(c.ref)+'</span><div>'+esc(c.text)+'<p class="note">Root 自报 · '+esc(c.claim)+'</p></div></div>').join('')+'</div></details>'
+  }
   $('feed').innerHTML = r.items.map((x,i) => {
     const expanded = same ? open.has(x.id) : i === r.items.length-1
     return '<details id="'+esc(x.id)+'"'+(expanded?' open':'')+'><summary><span class="role '+esc(x.sender)+'">'+names[x.sender][0]+'</span>'+
@@ -85,10 +100,11 @@ $('list').onclick = e => {
   if (!button) return
   pinned = true
   selected = button.dataset.id
+  history.replaceState(null,'','#run='+selected)
   preview = false
   draw()
 }
-$('search').oninput = () => { pinned=false; preview=false; draw() }
+$('search').oninput = () => { history.replaceState(null,'',location.pathname); pinned=false; preview=false; draw() }
 $('demo').onclick = () => { preview=!preview; draw() }
 $('pause').onclick = () => {
   paused = !paused

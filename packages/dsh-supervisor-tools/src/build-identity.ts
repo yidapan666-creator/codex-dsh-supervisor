@@ -1,2 +1,2 @@
 /** Generated from the Host-runtime source set; update with `pnpm build-id:update`. */
-export const DSH_GATE_COMPILED_BUILD_ID = 'sha256:c6453379e7cf7bc65e89582f76fae6b762f20f212665b95beb5c3cd68aa8dffc'
+export const DSH_GATE_COMPILED_BUILD_ID = 'sha256:707b8ea34c1c2b4972a3d24fb3bd0b46ae678504275b653a20a3b597750d5d08'

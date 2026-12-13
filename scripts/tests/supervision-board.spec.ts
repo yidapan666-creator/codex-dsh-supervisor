@@ -38,6 +38,19 @@ describe('local collaboration board', () => {
     expect(JSON.stringify(run)).not.toContain('private')
     expect(run.reviews).toBe(0)
   })
+  it('displays public criterion text and self-reported status without private evidence', () => {
+    const brief = {schemaVersion:1,source:'CODEX_COMPILED',integration:['test'],workstreams:[
+      {id:'CAM',outcome:'Make',delegation:'root',doneWhen:['film gate','transport']}]}
+    const run = projectRun(state(initial({executionBrief:brief})),row)
+    expect(run.criteria).toEqual([{ref:'CAM/0',text:'film gate',claim:'尚未报告'},{ref:'CAM/1',text:'transport',claim:'尚未报告'}])
+  })
+  it('keeps active runs visible when more frames arrive between listing and projection', async () => {
+    const connection = {ensureConnected:vi.fn(),ensureGateReady:vi.fn(),listSessions:()=>[],cachedSession:()=>state([...initial(),...progress(2)])}
+    const read = source({connection:()=>connection,runs:()=>({entries:[row],sessionErrors:[]})},'fixture')
+    const result = await read()
+    expect(result.partial).toBe(false)
+    expect(result.runs[0].items.map(i=>i.id)).toEqual(['task'])
+  })
   it('shares in-flight reads, follows status cursors and never starts a host',async()=>{
     const control = vi.fn().mockResolvedValueOnce({decisionHistory:{entries:[],nextCursor:'older'}})
       .mockResolvedValueOnce({decisionHistory:{recording:'RECORDED',entries:[{generation:1,source:'SUPERVISOR_DECLARATION',action:'record_review',recordedAt:80000,verdict:'ACCEPTED'}]}})
@@ -61,6 +74,10 @@ describe('local collaboration board', () => {
       expect((await fetch(url,{method:'POST',headers})).status).toBe(403)
       expect((await fetch(url,{headers:{...headers,origin:'https://example.org'}})).status).toBe(403)
       expect((await fetch(url+'/secrets',{headers})).status).toBe(404)
+      const example = await (await fetch(new URL('/x65',url))).text()
+      expect(example).toContain('18 项验收')
+      expect(example).toContain('WIND/2')
+      expect(example).toContain('尚未执行')
       const res = await fetch(url,{headers})
       expect(res.status).toBe(200)
       expect(res.headers.get('cache-control')).toBe('no-store')

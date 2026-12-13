@@ -30,6 +30,8 @@ When a meaningful milestone follows a previously reported nextAction, state whet
 
 ## Required final table for reviewed completion
 
+For component criteria use the packet's exact zero-based positions. Give the observed result and locator for each component, then check shared interfaces and the whole assembly. Identify purchased and fabricated parts. Mark design estimates, unmeasured dimensions and unrun tests accurately. If a required check is missing, report the specific gap instead of declaring the assembly complete.
+
 When the durable packet pins `terminalReviewContract=criteria-v1`, `supervisor_handoff(status=completed)` must include `finalReview`. Reuse the reviewEvidence object shape, but provide the full table: every executionBrief workstream/doneWhen index exactly once, up to 40 claims, all `met` with nonempty evidence. Include at least one evidencePath, keep every omitted count at zero, and leave no unresolved negativeEvidence. Milestone deltas or a report path alone cannot replace the table. Keep compact plan-change explanations and put supporting detail in admitted artifacts.
 
 Unmet/unknown criteria, unrun required verification, or unresolved negative evidence require `blocked` or `failed`, not fabricated completion. These exits do not require a complete final table. Resolved failures must remain explained in verification summaries or admitted reports; clearing an unresolved item means evidence resolved it, not that it was discarded to pass validation. `finalReview` is your evidence submission, not Codex independent acceptance. Delegated runs do not acquire this final-table obligation.

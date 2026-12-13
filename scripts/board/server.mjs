@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { projectRun } from './project.mjs'
+import { preview } from './preview.mjs'
 
 async function decisions(c, row) {
   if (!row.executionAuthority) return
@@ -43,7 +44,10 @@ export function source(manager, name) {
         if (!snapshot || snapshot.hostInstanceId !== row.hostInstanceId) { partial = true; continue }
         let history
         try { history = await decisions(c,row) } catch { row.executionAuthorityWarning = 'unavailable' }
-        const run = projectRun(snapshot, row, history)
+        // Streaming frames can advance the cache during runs(). Project only the
+        // validated prefix. Never attach a newer packet to the previous run.
+        const events = snapshot.events.filter(e => e.seq <= row.asOfSeq)
+        const run = projectRun({...snapshot, events}, row, history)
         if (run) runs.push({...run, source:name})
         else partial = true
       } catch { partial = true }
@@ -83,6 +87,10 @@ export function serve(sources) {
         const data = await Promise.all(sources.map(read => read()))
         res.setHeader('Content-Type','application/json; charset=utf-8')
         return res.end(JSON.stringify(data))
+      }
+      if (req.url === '/x65') {
+        res.setHeader('Content-Type','text/html; charset=utf-8')
+        return res.end(await preview())
       }
       const asset = assets.get(req.url)
       if (!asset) return res.writeHead(404).end()

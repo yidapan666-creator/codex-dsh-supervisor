@@ -111,13 +111,24 @@ export function projectRun(snapshot, row, history = row.executionAuthority?.deci
   }
   items.sort((a,b) => (a.time ?? 0) - (b.time ?? 0) ||
     (a.id.startsWith('d') && b.id.startsWith('d') ? Number(a.id.slice(1))-Number(b.id.slice(1)) : (a.seq ?? 0) - (b.seq ?? 0)))
+  const claims = new Map()
+  for (const report of [...progress.map(p => p.progress.reviewEvidence), obs.finalReview]) {
+    for (const claim of report?.criteria ?? []) {
+      claims.set(claim.workstreamId + '/' + claim.doneWhenIndex, claim.status)
+    }
+  }
+  const criteria = (packet.executionBrief?.workstreams ?? []).flatMap(w => w.doneWhen.map((condition, i) => {
+    const ref = w.id + '/' + i
+    const label = {met:'已满足',unmet:'未满足',unknown:'待确认'}[claims.get(ref)] ?? '尚未报告'
+    return {ref, text:clean(condition,512), claim:label}
+  }))
   const status = row.status
   const total = [...samples.values()].reduce((s,v) => s + Object.values(v).reduce((a,b) => a+b, 0), 0)
   const reviews = items.filter(x => x.id.startsWith('d') && x.sender === 'codex').length
   const limited = (history?.droppedCount ?? 0) + (history?.remainingCount ?? 0) + (history?.startedAfterGeneration ?? 0)
   return {
     id: hash(row.hostInstanceId + ':' + row.runId), label: clean(packet.objective, 80),
-    status, mode: packet.supervisionMode ?? 'legacy', updated: Math.max(events.at(-1)?.time ?? 0, items.at(-1)?.time ?? 0),
+    criteria, status, mode: packet.supervisionMode ?? 'legacy', updated: Math.max(events.at(-1)?.time ?? 0, items.at(-1)?.time ?? 0),
     verdict: items.findLast(i => i.title === actions.record_review && i.sender === 'codex')?.message ?? null,
     reviews: history?.recording === 'RECORDED' ? reviews : null, rootTokens: samples.size ? total : null,
     missing: limited + Math.max(0, items.length - 100), historyUnavailable: !!row.executionAuthorityWarning || history?.recording === 'NOT_RECORDED' || (!!packet.executionReviewContract && !history),
