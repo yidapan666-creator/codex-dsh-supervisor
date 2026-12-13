@@ -50,6 +50,7 @@ function draw() {
   const accepted = r.verdict
   const badge = r.status === 'COMPLETED'?'ok':r.status==='WAITING'?'':'warn'
   const info = [r.source, (r.missing?'可读 ':'')+r.items.length+' 条交互', accepted || '未见独立验收记录']
+  if (r.profile) info.push(r.profile+' · Root '+r.rootRoute)
   if (r.criteria?.length) info.push(r.criteria.length+' 项验收条件')
   if (r.reviews != null) info.push(r.reviews+' 次监督决策')
   if (r.rootTokens != null) info.push('DSH Root '+r.rootTokens.toLocaleString('en-US')+' tokens（含缓存）')

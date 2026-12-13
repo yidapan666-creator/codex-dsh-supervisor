@@ -38,3 +38,17 @@ export function meteredCompactions(events, asOfSeq = Infinity) {
   return new Set(events.filter(e => e.seq <= asOfSeq && e.type === 'dsh-gate/aux-usage' && usageSample(e) !== undefined)
     .map(e => e.data?.compactionId).filter(id => typeof id === 'string'))
 }
+
+// DSH logs a prepared conversation header only when it changes. Look
+// strictly inside this run. Never expose system text, tools or provider data.
+export function observedRoute(events, boundary, plan) {
+  let count = 0, mismatch = false
+  for (const e of events) {
+    if (e.seq <= boundary || e.type !== 'request/header') continue
+    const c = e.data?.header?.config
+    if (!c) continue
+    count++
+    if (c.provider !== plan.provider || c.model !== plan.root.model || c.reasoningEffort !== plan.root.effort) mismatch = true
+  }
+  return {headers:count, status:mismatch ? 'mismatch' : count ? 'matched' : 'unobserved'}
+}

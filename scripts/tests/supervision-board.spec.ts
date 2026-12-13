@@ -1,3 +1,4 @@
+import { requestedPlan, resolvePlan } from '../../packages/mcp-server/src/reasoning.js'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
@@ -8,6 +9,16 @@ import { serve, source } from '../board/server.mjs'
 
 const row = { hostInstanceId: 'fake', sessionId: packet.sessionId, runId: packet.runId, status:'WAITING', asOfSeq: 1 }
 describe('local collaboration board', () => {
+  it('shows prepared routes and recommendations without exposing private headers or claiming backend identity',()=>{
+    const modelPlan = resolvePlan(requestedPlan({reason:'Compare estimates'}),{groups:[{id:'deepseek-official',
+      models:[{id:'deepseek-v4-flash',reasoning:{efforts:[{id:'high'}]}}]}]})
+    const config = {provider:modelPlan.provider, model:modelPlan.root.model, reasoningEffort:'high'}
+    const run = projectRun(state([...initial({modelPlan}), event('request/header',2,{header:{config,system:'never show me'}})]),{...row,asOfSeq:2})
+    expect(run.profile).toBe('balanced')
+    const details=JSON.stringify(run.items[0].fields)
+    for(const field of ['deepseek-flash → deepseek-v4-flash','与计划一致','服务端实际版本未知','GPT 建议档位','Compare estimates']) expect(details).toContain(field)
+    expect(JSON.stringify(run)).not.toContain('never show me')
+  })
   it('keeps accepted exchanges only and never presents handoff as independent review', () => {
     const events = [...initial({objective:'Fix /Users/test/proj password=private '+packet.completionToken}),
       ...progress(2), event('assistant/message',4,{content:'private',step:0,turn:1,usage:{inputTokens:1,outputTokens:2,cacheReadTokens:3}}),
@@ -74,6 +85,9 @@ describe('local collaboration board', () => {
       expect((await fetch(url,{method:'POST',headers})).status).toBe(403)
       expect((await fetch(url,{headers:{...headers,origin:'https://example.org'}})).status).toBe(403)
       expect((await fetch(url+'/secrets',{headers})).status).toBe(404)
+      const policy = await (await fetch(new URL('/policy.json',url))).json()
+      expect(Object.keys(policy.profiles)).toEqual(['economy','balanced','engineering','critical'])
+      expect(await (await fetch(new URL('/reasoning',url))).text()).toContain('本次派发参数')
       const example = await (await fetch(new URL('/x65',url))).text()
       expect(example).toContain('18 项验收')
       expect(example).toContain('WIND/2')

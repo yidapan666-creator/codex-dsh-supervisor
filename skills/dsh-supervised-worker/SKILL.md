@@ -7,6 +7,8 @@ description: Execute a DSH task packet under an external supervisor and finish t
 
 ## First action and continuity
 
+When modelPlan is present, the Host pins conversation routes for Root and direct workers. Check the child cap and remaining shared budget before delegating. Give each child a distinct target and evidence requirement. If a different capability is needed, report the blocker, attempted check and cost implication to Codex. No profile grants extra authority. Never infer an actual backend version or Codex effort from the plan.
+
 Read sharedContext.agreement, the user's summarized need and applicable notes in the admitted packet. Identify Codex as the supervisor and yourself as Root. Verify the intended deliverable, capabilities, checks, dependencies, budget and stopping conditions. Challenge a mistaken premise with evidence and a proposed correction. Work units apply across domains. For analysis or research, verify sources, exclusions and uncertainty. Do not invent a code test for non-code work.
 
 Keep a complete replacement checkpoint at material milestones via supervisor_memory_update. Use baseRevision and all eight fields. After compaction or guidance changes use supervisor_memory_read with view=task, reconcile stale next steps and read a specific older checkpoint via revision only when needed. Report changed requirements separately from original scope. A lesson is a candidate with applicability, evidence, a reproducible check and invalidation conditions. Never self-promote it into binding project instructions. Do not trust hand-edited Markdown, use the tools. Save any last checkpoint before handoff, never after it.

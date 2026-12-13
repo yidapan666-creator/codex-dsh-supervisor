@@ -30,15 +30,15 @@
 
 结论 reviewed 任务用 dsh_steer 的 planUpdate 发送修订。下一次决策前比对 planGuidance.latest 的内容和 revision，收到 accepted 仍可能只在排队。
 
-依据 Host 在同一会话锁内检查运行身份、待处理修订和 baseRevision。只有当前轮次消费了格式和版本匹配的修订才增加版本。压缩摘要及动态上下文携带的 user/message 即使引用了原文也不计入。并发提交相同基线的两个修订时，测试只接受一个。普通 steer 不改版本。
+依据 Host 在同一会话锁内检查运行身份、待处理修订和 baseRevision。只有当前轮次消费了格式和版本匹配的修订才增加版本。压缩摘要及动态上下文携带的 user/message 即使引用了原文也不计入。并发提交相同基线的两个修订时，测试只接受一个。续做时沿用已有的模型计划。普通 steer 不改版本。
 
 验证 运行 `pnpm exec vitest run packages/dsh-supervisor-tools/tests/admission.spec.ts packages/mcp-server/tests/review-context.spec.ts`，核对并发拒绝、收件箱未消费和过期版本冲突。
 
 失效条件 修改事件格式、入队时机、消息消费方式或允许动态变更验收标准后重新复核。修订本身没有写权限。
 
-- 证据 packages/dsh-supervisor-tools/src/admission.ts 9aa88b02268c6e5a2a6b3ea3f0a7ed15fc0709cdea8047ebf10c4ab799cec876
+- 证据 packages/dsh-supervisor-tools/src/admission.ts c019a605cfd1cf115bc4ddd2d1bc356d952fb5de2ff9645c9984c280c3852757
 - 证据 packages/dsh-supervisor-tools/run-control-protocol.mjs c684da9ce55d4a787ab4a0ee0551b94a4c8d8de816b19f61521ebf47947b88d3
-- 证据 packages/dsh-supervisor-tools/tests/admission.spec.ts b71caf00c1670c9e69c96a7f5f4ed613b0ac16dd2f45084ec4237fe654a1486e
+- 证据 packages/dsh-supervisor-tools/tests/admission.spec.ts fdb773fea225862553c6f0aea31bcbc9122c0a2ce5a9628080eea8f0fbee32de
 - 证据 packages/mcp-server/tests/review-context.spec.ts c3502d609660d932c7c1878bd27a16eafc27de90fdd68032859c8c44d43a4826
 
 ## MCP 交接时如何避免重复尝试
@@ -112,7 +112,7 @@
 失效条件 修改编译格式、条件索引、工作组上限、终审覆盖检查或旧版本适配后，重跑样例与漏项测试。
 
 - 证据 packages/mcp-server/src/task-prompt.ts f0aaf6633a396a5db0a62a5bc21a723ea81e694d1a227218f099b7f31eda1516
-- 证据 packages/mcp-server/src/contracts.ts 463c93b13da9084f54a5c96f8ad527e035aec01e42a0882c1cf4a3c52cf040a4
+- 证据 packages/mcp-server/src/contracts.ts a598eb830ee9a1a1026ca91afe53b043907309f7c79c7a20c212b0deea58d0b7
 - 证据 packages/mcp-server/tests/component-brief.spec.ts da544f16357cb3ed3fb7197d115dde864d04a7b561c23355a0b3118b78bc12ab
 - 证据 packages/dsh-supervisor-tools/src/review-evidence.ts ddb0b3ce377a156bbb6d61a550d2881fc01669d24c2fbee7aba2f796971067e6
 - 证据 docs/component-brief-zh.md 1518137ae4be35c715f03ac7320c11f45da8e7b87ec2a28e906a318065c11bdf
@@ -132,6 +132,27 @@
 失效条件 项目筛选算法、准入快照、任务编译和请求去重契约变化时，重跑上述测试并检查首次派发和重试两条路径。
 
 - 证据 packages/mcp-server/tests/universal-task.spec.ts b36e45d2699efc1e7274f4524b1a9ffbf6de9657afdea799d73e208587cbd440
-- 证据 packages/mcp-server/src/gateway.ts 6e188ebae7ced33439a1606cebe0190c7db882630e48ca88f08967306b3555f1
+- 证据 packages/mcp-server/src/gateway.ts c94b545d2db199bd2dc0362b09b2ba97b02b42770da4b2213dbf437bd98e6d6e
 - 证据 packages/dsh-supervisor-tools/project-memory.mjs caabfce2c50a25d9df18137fd43957e32552dc16d35113924bc804dc6ecd397e
-- 证据 packages/dsh-supervisor-tools/working-memory.mjs be503054d65ab039b146236043ea5c4db64851c4113b4ee694338c2fb058e5ee
+- 证据 packages/dsh-supervisor-tools/working-memory.mjs 82a3a0286bf369fb9d4fb661520c2930fd31b058369783175b2da7912f3c2f7e
+
+## 推理策略、模型选择和用量核对
+
+核验日 2026-12-13
+
+复核日 2027-03-01
+
+结论 使用 dsh_prepare 预览 reasoning，核对 Host 返回的 Root 和子任务档位。Codex 侧的规划和验收档位属于建议。使用 Pro 需注明公开理由。
+
+依据 本机目录以 deepseek-v4-flash 提供 Flash，四套预设可通过预检。原生循环搭配模拟供应商能将 Root 和子任务分别送往不同档位。请求配置只能说明送出的参数，不能确认后端模型版本。
+
+验证 运行 `pnpm exec vitest run packages/mcp-server/tests/reasoning.spec.ts packages/dsh-supervisor-tools/tests/provider-native-boundary.spec.ts`。检查缺少档位、重复派发、子任务限额和监控建议，确认原生测试未跳过。
+
+失效条件 供应商目录、DSH 请求处理顺序、模型名称、预算统计或客户端控制接口变化时重新核对，不能沿用此前的成本判断。
+
+- 证据 packages/mcp-server/src/reasoning.ts 289c7b4382aa02013ad0ee88c1c8992a39b5082476e176fa5b6113f76c4a34bc
+- 证据 packages/mcp-server/src/reasoning-policy.json 11aee165146f1035cabc9be1c1aaad977402668bc2fbb1ec339af6f5bfe6593e
+- 证据 packages/mcp-server/tests/reasoning.spec.ts 9e96838ece8750a53f42ea9ccfbb27b072e24eb4132c9bfb5ba32e37908a7feb
+- 证据 packages/dsh-supervisor-tools/tests/provider-native-boundary.spec.ts fce45eda8c982580deb5ebd48ee5ec5ab75cf71b2c5a2bdc316ccf8aded10d32
+- 证据 packages/dsh-supervisor-tools/src/model-route.ts 542292f513a4ed6a61626c0f5371b115543e7c1c9190f189e05d5829f09f0a21
+- 证据 docs/reasoning-policy-zh.md 47af68480e8373b4893aaba9ad624ba4419ad317b6310a4773421df7ec85af91

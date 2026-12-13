@@ -1,3 +1,4 @@
+import { pinnedRoute } from './model-route.js'
 import { currentTurnEnd, terminalHandoffBoundaryError } from '../terminal-boundary.mjs'
 /** Host-owned atomic admission for one supervised DSH task. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -810,6 +811,18 @@ export class TaskAdmissionCoordinator {
       || typeof request.packet.completionToken !== 'string' || !UUID_PATTERN.test(request.packet.completionToken)) {
       throw new TaskAdmissionError('BAD_REQUEST', 'invalid supervised task execution identity')
     }
+    if (request.packet.modelPlan !== undefined) {
+      const plan = request.packet.modelPlan as {maxChildren?:number; worker?:unknown} | null
+      const cap = (request.packet.authority as {maxDirectChildren?:number} | undefined)?.maxDirectChildren
+      try {
+        if (request.packet.supervisionMode !== 'reviewed' || !plan || !Number.isInteger(cap) || cap! < 0 ||
+            cap !== plan.maxChildren || (!!cap !== !!plan.worker) ||
+            canonicalJson(pinnedRoute(plan,false)) !== canonicalJson(request.modelSelection)) {
+          throw new Error('Invalid selection')
+        }
+        if (cap) pinnedRoute(plan,true)
+      } catch { throw new TaskAdmissionError('BAD_REQUEST','Invalid model plan, child cap or route mismatch') }
+    }
     this.assertReviewSupported(agent, request.packet)
     if ((request.packet.supervisionMode === 'reviewed' || (request.packet.supervisionMode === undefined && request.writerMode === 'writer'))
       && (agent.session.header.parentSession !== undefined || request.packet.executionReviewContract !== 'execution-lease-v1')) {
@@ -833,6 +846,10 @@ export class TaskAdmissionCoordinator {
     const durable = await this.recovery.snapshot()
     const current = durable.get(request.sessionId)
     const currentIdentity = current === undefined ? undefined : packetIdentities(current.events).at(-1)
+    if (request.parentRunId && request.parentRunId === currentIdentity?.runId &&
+        canonicalJson(request.packet.modelPlan ?? null) !== canonicalJson(currentIdentity.packet.modelPlan ?? null)) {
+      throw new TaskAdmissionError('BAD_REQUEST', 'Continuation cannot change its model plan')
+    }
     const interrupted = currentIdentity === undefined || current === undefined
       ? undefined
       : interruptedTurnEnd(current.events, currentIdentity.seq)

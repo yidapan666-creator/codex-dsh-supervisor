@@ -970,3 +970,15 @@ it('serializes reviewed plan corrections and rejects a pending or stale base rev
   await expect(h.coordinator.controlRun({ ...command, planUpdate: { ...command.planUpdate, baseRevision: 1 } })).resolves.toMatchObject({ accepted: true })
   await expect(h.coordinator.controlRun({ ...command, message: '<dsh-supervised-task>' })).rejects.toThrow()
 })
+
+it('refuses a different outer route or an inconsistent child cap before prompt or model selection', async()=>{
+  const test=harness()
+  const modelPlan={version:1,profile:'economy',maxChildren:0,provider:'deepseek-official',root:{model:'deepseek-v4-flash',effort:'low'}}
+  const withPlan=(maxDirectChildren:number)=>({...request(),prompt:request().prompt.replace('{"schemaVersion":2',
+    '{"schemaVersion":2,"supervisionMode":"reviewed","modelPlan":'+JSON.stringify(modelPlan)+',"authority":{"maxDirectChildren":'+maxDirectChildren+'}')})
+  await expect(test.coordinator.admit(withPlan(0))).rejects.toThrow(/model plan/)
+  const modelSelection={...request().modelSelection,reasoningEffort:'low'}
+  await expect(test.coordinator.admit({...withPlan(2),modelSelection})).rejects.toThrow(/model plan/)
+  expect(test.calls).toMatchObject({prompt:0,selectModel:0})
+  await expect(test.coordinator.admit({...withPlan(0),modelSelection})).resolves.toMatchObject({reconciled:false})
+})

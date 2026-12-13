@@ -1,3 +1,4 @@
+import { modelPlanSchema, reasoningReport } from './reasoning.js'
 import { executionStateSchema, reviewIssueUpdateSchema } from './execution-control.js'
 import { z } from 'zod'
 import { DECISION_CATEGORIES, DECISION_IMPACTS } from '@dsh-gate/decision-policy'
@@ -337,6 +338,7 @@ export const planCheckSchema = z.object({
 export type PlanCheck = z.infer<typeof planCheckSchema>
 
 export const observationSchema = z.object({
+  reasoning: reasoningReport.optional(),
   schemaVersion: z.literal(1),
   hostInstanceId: z.string().max(512),
   taskId: z.string().max(512),
@@ -656,6 +658,7 @@ const sharedContextSchema = z.object({
 }).strict()
 
 export const taskAdmissionReceiptSchema = z.object({
+  modelPlan: modelPlanSchema.optional(),
   boardKey: z.string().regex(/^[0-9a-f]{20}$/).optional().describe('Local board fragment #run=<boardKey>. No Host credential or control authority.'),
   sharedContext: sharedContextSchema.optional(),
   schemaVersion: z.literal(1),
@@ -712,6 +715,7 @@ export const taskPacketV1Schema = z.object({
 }).strict()
 
 export const taskPacketV2Schema = z.object({
+  modelPlan: modelPlanSchema.optional(),
   sharedContext: sharedContextSchema.optional(),
   schemaVersion: z.literal(2),
   /** Deterministic supervisor instruction profile pinned when this run was admitted. */

@@ -72,6 +72,9 @@ async function connect(dir, url, name) {
 }
 
 const assets = new Map([['/', ['index.html','text/html']],['/board.css',['board.css','text/css']],['/board.js',['board.js','text/javascript']]])
+assets.set('/reasoning', ['reasoning.html','text/html'])
+assets.set('/reasoning.js', ['reasoning.js','text/javascript'])
+assets.set('/policy.json', ['../../packages/mcp-server/dist/reasoning-policy.json','application/json'])
 export function serve(sources) {
   return http.createServer(async (req, res) => {
     const host = '127.0.0.1:'+req.socket.localPort

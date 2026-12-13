@@ -1,3 +1,5 @@
+import { observedRoute } from '../../dsh-supervisor-tools/token-usage.mjs'
+import { recommend, requestedPlan, resolvePlan, selection, type ReasoningInput } from './reasoning.js'
 import { resumeSummary } from '../../dsh-supervisor-tools/working-memory.mjs'
 import { readProject } from '../../dsh-supervisor-tools/project-memory.mjs'
 import { runMemory, memoryHistoryAddress, memoryReadAddress } from './shared-memory.js'
@@ -635,15 +637,19 @@ export class GatewayManager {
     throw new Error(`session ${taskId} was not found on any reachable configured DSH Host`)
   }
 
-  async prepare(input: { sessionId: string; objective: string }) {
+  async prepare(input: { sessionId: string; objective: string; reasoning?:ReasoningInput | undefined; maxDirectChildren?:number | undefined }) {
     const connection = await this.locate(input.sessionId)
     const snapshot = await connection.refreshSession(input.sessionId)
     if (!snapshot.cwd) throw new Error('task session has no authoritative cwd')
     const project = await readProject(snapshot.cwd, input.objective, input.sessionId)
-    return { sessionId: input.sessionId, modelCallsUsed: 0, ...project }
+    const modelPlan = input.reasoning || input.maxDirectChildren !== undefined
+      ? resolvePlan(requestedPlan(input.reasoning ?? {},input.maxDirectChildren),
+        unwrap(await connection.api.sessions.models({sessionId:input.sessionId as SessionId}))) : undefined
+    return { sessionId: input.sessionId, modelCallsUsed: 0, ...project, ...(modelPlan ? {modelPlan} : {}) }
   }
 
   async task(input: SessionAddress & {
+    reasoning?: ReasoningInput | undefined
     projectDigest?: string | undefined
     requestId?: string | undefined
     rationale?: string | undefined
@@ -696,7 +702,22 @@ export class GatewayManager {
         throw new Error('Structured task requires dsh_prepare projectDigest, rationale, objective, constraints, acceptanceCriteria, verification, escalationConditions and explicit writer allowedScope')
       }
     }
-    const detailed = structured || input.executionBrief?.reviewEverySteps !== undefined
+    const prior = input.requestId && taskPacketEntries(snapshot.events).find(({packet}) =>
+      packet.schemaVersion === 2 && packet.requestId === input.requestId)?.packet
+    const pinned = parentEntry?.packet.schemaVersion === 2 ? parentEntry.packet.modelPlan : undefined
+    const legacyFlags = input.provider !== undefined || input.model !== undefined || input.reasoningEffort !== undefined
+    const configuredOther = (this.config.defaultProvider ?? 'deepseek-official') !== 'deepseek-official'
+      || !['deepseek-v4-flash','deepseek-flash'].includes(this.config.defaultModel ?? 'deepseek-flash')
+      || (this.config.defaultReasoningEffort ?? 'high') !== 'high'
+    const automatic = structured && !input.parentRunId && !legacyFlags &&
+      (prior ? prior.schemaVersion === 2 && !!prior.modelPlan : !configuredOther)
+    if (input.parentRunId && input.reasoning) throw new Error('A continuation inherits its reasoning plan')
+    if ((input.reasoning || pinned) && legacyFlags) throw new Error('Do not mix a reasoning plan with legacy model flags')
+    if (pinned && input.authority?.maxDirectChildren !== undefined && input.authority.maxDirectChildren !== pinned.maxChildren)
+      throw new Error('A continuation must preserve the child cap')
+    const proposal = input.reasoning || automatic ? requestedPlan(input.reasoning ?? {},input.authority?.maxDirectChildren) : undefined
+    const childLimit = pinned?.maxChildren ?? proposal?.maxChildren
+    const detailed = !!proposal || structured || input.executionBrief?.reviewEverySteps !== undefined
       || input.executionBrief?.workstreams.some(s => s.components !== undefined)
     let supervisionMode = resolveSupervisionMode(writerMode, input.supervisionMode ?? (detailed ? 'reviewed' : undefined))
     let terminalReviewContract = supervisionMode === 'reviewed' ? 'criteria-v1' as const : undefined
@@ -729,7 +750,7 @@ export class GatewayManager {
       acceptanceCriteria: input.acceptanceCriteria,
       verification: input.verification,
       escalationConditions: input.escalationConditions,
-      authority: input.authority,
+      authority: childLimit === undefined ? input.authority : {...input.authority,maxDirectChildren:childLimit},
     })
     const proposedExecutionBrief = normalizeExecutionBrief(input.objective, input.executionBrief)
     let reviewWatchPaths = input.reviewWatchPaths === undefined ? undefined : reviewWatchPathsSchema.parse(input.reviewWatchPaths)
@@ -776,6 +797,7 @@ export class GatewayManager {
       provider: input.provider,
       model: input.model,
       reasoningEffort: input.reasoningEffort,
+      reasoning: input.reasoning,
       context: input.context,
       // Preserve the pre-executionBrief digest for omitted/atomic calls so an
       // ambiguous admission made before this upgrade remains reconcilable.
@@ -811,10 +833,13 @@ export class GatewayManager {
     if (project && input.projectDigest !== undefined && input.projectDigest !== project.projectDigest) {
       throw new Error('Project memory or objective changed after preparation. Call dsh_prepare again and reconcile before dispatch.')
     }
+    // Retries and recovery preserve the winning route, even if discovery is unavailable.
+    const modelPlan = alreadyVisible && prior && prior.schemaVersion === 2 ? prior.modelPlan : pinned ??
+      (proposal ? resolvePlan(proposal, unwrap(await connection.api.sessions.models({sessionId:sessionId as SessionId}))) : undefined)
     const reasoningEffort = input.reasoningEffort ?? this.config.defaultReasoningEffort
     let provider = input.provider ?? this.config.defaultProvider
     let model = input.model ?? this.config.defaultModel
-    if (!alreadyVisible && (provider === undefined || model === undefined)) {
+    if (!alreadyVisible && !modelPlan && (provider === undefined || model === undefined)) {
       const models = unwrap(await connection.api.sessions.models({ sessionId: sessionId as SessionId }))
       provider ??= models.current.provider
       model ??= models.current.model
@@ -823,7 +848,7 @@ export class GatewayManager {
     // considers model selection, so discovery must not depend on a live model catalog.
     provider ??= 'dsh-gate-reconcile-existing'
     model ??= 'dsh-gate-reconcile-existing'
-    const modelSelection = {
+    const modelSelection = modelPlan ? selection(modelPlan) : {
       provider,
       model,
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
@@ -842,6 +867,7 @@ export class GatewayManager {
           rationale: input.rationale,
           ...(parent && 'markdown' in parent && parent.revision ? { parentCheckpoint: parent.markdown } : {}) }
     const packet = taskPacketV2Schema.parse({
+      ...(modelPlan ? {modelPlan} : {}),
       sharedContext,
       schemaVersion: 2,
       instructionProfile: TASK_INSTRUCTION_PROFILE,
@@ -904,6 +930,8 @@ export class GatewayManager {
       return {
         schemaVersion: 1,
         hostInstanceId: refreshed.hostInstanceId,
+        ...(admittedPacket?.schemaVersion === 2 && admittedPacket.modelPlan ? {modelPlan:admittedPacket.modelPlan}
+          : !receipt.reconciled && receipt.runId === runId && modelPlan ? {modelPlan} : {}),
         boardKey: createHash('sha256').update(refreshed.hostInstanceId + ':' + receipt.runId).digest('hex').slice(0, 20),
         ...(admittedPacket?.schemaVersion === 2 && admittedPacket.sharedContext ? { sharedContext: admittedPacket.sharedContext }
           : !receipt.reconciled && receipt.runId === runId ? { sharedContext: packet.sharedContext } : {}),
@@ -1252,6 +1280,10 @@ export class GatewayManager {
     const journal = this.runJournal
     const packet = parseTaskPacket(snapshot.events)
     const boundary = taskBoundarySeq(snapshot.events)
+    if (packet?.schemaVersion === 2 && packet.modelPlan && packet.runId === observation.runId && boundary !== undefined) {
+      const prepared = observedRoute(snapshot.events,boundary,packet.modelPlan)
+      observation = {...observation,reasoning:recommend(packet.modelPlan,prepared,observation)}
+    }
     const durableTurnEnd = boundary !== undefined
       && snapshot.events.some(event => event.type === 'turn/end' && event.seq > boundary)
     const journalableFailure = observation.status === 'FAILED'

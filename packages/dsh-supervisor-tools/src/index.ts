@@ -1,3 +1,4 @@
+import { pinnedRoute } from './model-route.js'
 import { normalizeNote, projectMemory, renderMemory, resumeSummary, taskRecord } from '../working-memory.mjs'
 import { join } from 'node:path'
 import { generatedContext, projectGuidance } from '../run-control-protocol.mjs'
@@ -372,6 +373,7 @@ export function progressPayloadError(args: SupervisorProgressArgs): string | und
 }
 
 type TaskIdentity = {
+  modelPlan?: unknown
   objective?: string
   sharedContext?: unknown
   acceptanceCriteria?: unknown
@@ -631,7 +633,7 @@ function latestTaskIdentityBoundary(
           return {
             identity: {
               schemaVersion: 2,
-              objective: value.objective, sharedContext: value.sharedContext,
+              objective: value.objective, sharedContext: value.sharedContext, modelPlan: value.modelPlan,
               executionBrief: value.executionBrief, verification: value.verification,
               escalationConditions: value.escalationConditions, budget: value.budget,
               acceptanceCriteria: value.acceptanceCriteria, constraints: value.constraints,
@@ -1845,7 +1847,10 @@ export function installExecutionAuthority(runtime: SupervisorRuntimeContext, aut
     providerOrigin(runtime, agent.session, signal)
     const scope = executionRoot(runtime.sessions.list(), agent.session)
     if (scope !== undefined) await authority.waitProvider(scope.root.header.id, scope.identity.runId!, signal)
-    return next()
+    const proposed = await next()
+    if (scope?.identity.modelPlan === undefined) return proposed
+    const selected = pinnedRoute(scope.identity.modelPlan, scope.root.header.id !== agent.session.header.id)
+    return { ...proposed, ...selected }
   })
 }
 
@@ -1876,6 +1881,13 @@ export function installFinalProviderAuthority(runtime: SupervisorRuntimeContext,
       if (options.signal !== undefined) providerOrigin(runtime, session, options.signal)
       if (scope !== undefined && !authority.providerPermitted(scope.root.header.id, scope.identity.runId!)) {
         throw new Error('Provider authority changed during budget admission')
+      }
+      if (!auxiliary && scope?.identity.modelPlan !== undefined) {
+        const expected = pinnedRoute(scope.identity.modelPlan, scope.root.header.id !== session.header.id)
+        if (bounded.provider !== expected.provider || bounded.model !== expected.model ||
+            bounded.reasoningEffort !== expected.reasoningEffort) {
+          throw new Error('Prepared conversation route differs from supervised model plan')
+        }
       }
       return dispatch(bounded)
     }

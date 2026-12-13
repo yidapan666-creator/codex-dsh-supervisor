@@ -52,6 +52,9 @@ try {
   const brief = tool('dsh_task').inputSchema.properties.executionBrief.properties
   assert.equal(tool('dsh_prepare')?.annotations?.readOnlyHint, true)
   assert.ok(tool('dsh_task').inputSchema.properties.projectDigest)
+  assert.ok(tool('dsh_prepare').inputSchema.properties.reasoning)
+  assert.ok(tool('dsh_task').inputSchema.properties.reasoning)
+  assert.ok(tool('dsh_task').outputSchema.properties.modelPlan)
   assert.ok(brief.deliverable && brief.workstreams.items.properties.units)
   assert.ok(tool('dsh_memory_read').inputSchema.properties.view)
   assert.ok(brief.reviewEverySteps && brief.workstreams.items.properties.components)

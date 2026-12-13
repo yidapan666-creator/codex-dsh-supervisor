@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { acceptedSupervisorProgressRecords, deriveObservation, parseTaskPacket, taskBoundarySeq } from '../../packages/mcp-server/dist/fold.js'
-import { meteredCompactions, usageSample } from '../../packages/dsh-supervisor-tools/token-usage.mjs'
+import { meteredCompactions, usageSample, observedRoute } from '../../packages/dsh-supervisor-tools/token-usage.mjs'
 import { projectGuidance } from '../../packages/dsh-supervisor-tools/run-control-protocol.mjs'
 
 const actions = {
@@ -36,8 +36,20 @@ export function projectRun(snapshot, row, history = row.executionAuthority?.deci
     const details = fields.map(([key, s]) => [key, clean(s)]).filter(([, v]) => v)
     items.push({ id, sender, receiver, title, seq, time: Number.isFinite(time) ? time : null, message: clean(message, 560), fields: details })
   }
+  const plan = packet.modelPlan
+  const routing = []
+  if (plan) {
+    const advice = plan.supervisorAdvice
+    const route = r => (r.requestedModel === r.model ? r.model : r.requestedModel+' → '+r.model)+' · '+r.effort
+    const observed = observedRoute(events,boundary,plan)
+    routing.push(['策略',plan.profile+' · v'+plan.version+' · 直属子任务上限 '+plan.maxChildren],
+      ['Root 路由',route(plan.root)], ['子任务路由',plan.worker ? route(plan.worker) : '关闭'],
+      ['Root 请求配置', {matched:'与计划一致',mismatch:'发现不一致',unobserved:'暂无记录'}[observed.status]+' · 服务端实际版本未知'],
+      ['GPT 建议档位','派发 '+advice.planning+' · 普通异常 '+advice.exception+' · 重大风险 '+advice.critical+' · 验收 '+advice.acceptance+'。实际档位由客户端控制。'],
+      ['选择依据',plan.reason])
+  }
   emit('task', 'codex', packet.sharedContext?.origin === 'RECOVERY_CONTINUATION' ? '恢复任务' : '下发任务', boundary, packet.objective,
-    [['任务背景', packet.sharedContext?.rationale], ['验收条件', packet.acceptanceCriteria?.slice(0, 3).join(' · ')]])
+    [['任务背景', packet.sharedContext?.rationale], ...routing, ['验收条件', packet.acceptanceCriteria?.slice(0, 3).join(' · ')]])
   const progress = acceptedSupervisorProgressRecords(events, packet)
   for (const { seq, progress: p } of progress) {
     emit('p'+seq, 'root', p.decision || p.needsSupervisor ? '请示下一步' : phases[p.phase] || '报告进度', seq,
@@ -128,6 +140,7 @@ export function projectRun(snapshot, row, history = row.executionAuthority?.deci
   const limited = (history?.droppedCount ?? 0) + (history?.remainingCount ?? 0) + (history?.startedAfterGeneration ?? 0)
   return {
     id: hash(row.hostInstanceId + ':' + row.runId), label: clean(packet.objective, 80),
+    ...(plan ? {profile:plan.profile, rootRoute:plan.root.model+' · '+plan.root.effort} : {}),
     criteria, status, mode: packet.supervisionMode ?? 'legacy', updated: Math.max(events.at(-1)?.time ?? 0, items.at(-1)?.time ?? 0),
     verdict: items.findLast(i => i.title === actions.record_review && i.sender === 'codex')?.message ?? null,
     reviews: history?.recording === 'RECORDED' ? reviews : null, rootTokens: samples.size ? total : null,

@@ -83,3 +83,18 @@ header{margin-bottom:14px}#work,.grid{grid-template-columns:1fr;gap:12px}aside{p
 .spec hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 .spec details{padding-left:0}
 .spec summary{padding-right:36px}
+
+nav a{color:var(--dim);text-decoration:none;padding:7px 10px;white-space:nowrap}
+nav a:hover{color:var(--brand)}
+.policy select{font:inherit;border:1px solid var(--line);border-radius:8px;background:white;padding:6px;max-width:64%}
+.policy .grid{align-items:stretch}
+.policy .presets{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:22px 0}
+.presets button{padding:15px 10px;font-weight:650}
+.presets small{display:block;margin-top:4px;font-weight:400}
+.presets [aria-pressed=true]{border-color:var(--brand);background:var(--tint);color:var(--brand)}
+.policy input{width:100%;margin:8px 0}
+.policy pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6fa;border-radius:10px;padding:14px}
+.policy #status{color:var(--brand);margin-bottom:14px}
+.policy #copy:enabled{background:var(--brand);color:white}
+.policy #copy:disabled{opacity:.6}
+@media(max-width:820px){.policy .presets{grid-template-columns:1fr 1fr}nav{gap:2px;flex-wrap:wrap}nav button,nav a{padding:7px 5px;white-space:nowrap}}

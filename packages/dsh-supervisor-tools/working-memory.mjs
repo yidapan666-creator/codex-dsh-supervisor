@@ -1,5 +1,5 @@
 import { projectGuidance } from './run-control-protocol.mjs'
-import { usageSample, meteredCompactions } from './token-usage.mjs'
+import { usageSample, meteredCompactions, observedRoute } from './token-usage.mjs'
 
 // Project only validated Root receipts. The event log is authoritative and
 // the Markdown view is disposable. No tools, commands or notes are executed.
@@ -111,6 +111,17 @@ export function taskRecord(packet, events, boundary, current) {
     '    Origin ' + clean(shared?.origin ?? 'legacy') + ' / ' + clean(packet.supervisionMode ?? 'unspecified') + ' / ' + clean(packet.writerMode),
     '    Root checkpoint ' + current.revision + ' / consumed plan ' + plan.revision,
     '    Root tokens observed ' + (tokens ?? 'unknown') + ' / tree limit ' + (packet.budget?.maxTokens ?? 'unspecified')]
+  const p = packet.modelPlan
+  if (p?.root && p.supervisorAdvice) {
+    const a = p.supervisorAdvice
+    const route = r => clean(r.requestedModel) + ' -> ' + clean(r.model) + ' / ' + clean(r.effort)
+    lines.push('    Profile ' + clean(p.profile) + ' v' + clean(p.version) + ' / direct child cap ' + clean(p.maxChildren),
+      '    Root ' + route(p.root) + ' / prepared headers ' + observedRoute(events,boundary,p).status + ' / backend version unknown',
+      '    Worker ' + (p.worker ? route(p.worker) : 'disabled'),
+      '    Codex advice only — planning ' + clean(a.planning) + ', exception ' + clean(a.exception)
+        + ', critical ' + clean(a.critical) + ', acceptance ' + clean(a.acceptance))
+    if (p.reason) lines.push('    Selection rationale ' + clean(p.reason))
+  }
   if (checkpointBehindPlan) lines.push('', '**New guidance since the last checkpoint. Reconcile before following any previous next step.**')
   if (plan.conflicts || current.conflicts) lines.push('', '**Conflicting revisions. Check history before continuing.**')
   const omitted = []
