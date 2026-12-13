@@ -449,6 +449,7 @@ export const observationSchema = z.object({
     parentRunId: z.string().uuid().optional(),
   }).strict().optional(),
   resumeMemory: z.object({
+    checkpointBehindPlan: z.boolean().optional(),
     source: z.literal('WORKER_REPORTED'), revision: z.number().int().positive(),
     seq: z.number().int().nonnegative(), conflicts: z.number().int().nonnegative(),
     status: z.string().max(384), evidence: z.string().max(384), verification: z.string().max(384),
@@ -572,18 +573,31 @@ const componentSchema = z.object({
   target: partText(120),
   verify: partText(104),
 }).strict()
+// General work units use the same criterion indices as component specs.
+const unitSchema = z.object({
+  name: partText(40).regex(/^[^\[\]]+$/),
+  purpose: partText(64), inputs: partText(76), outputs: partText(76),
+  limits: partText(84), verify: partText(96),
+}).strict()
 const componentStream = workstreamSchema.extend({
+  units: z.array(unitSchema).min(1).max(7).optional()
+    .describe('General tasks. Independent outcomes with purpose, inputs, outputs, limits and a reproducible check. Use units or components per stream.'),
   components: z.array(componentSchema).min(1).max(7).optional()
     .describe('Reviewed tasks. One per independently verifiable part. Existing doneWhen items plus components must fit eight slots.'),
 }).superRefine((stream, ctx) => {
-  if (!stream.components) return
-  if (stream.doneWhen.length + stream.components.length > 8) {
-    ctx.addIssue({ code: 'custom', path: ['components'], message: 'doneWhen plus components exceeds 8; split this workstream' })
+  if (stream.units && stream.components) {
+    ctx.addIssue({ code: 'custom', path: ['units'], message: 'choose either units or components in one stream' })
+  }
+  const items = stream.units ?? stream.components
+  if (!items) return
+  const field = stream.units ? 'units' : 'components'
+  if (stream.doneWhen.length + items.length > 8) {
+    ctx.addIssue({ code: 'custom', path: [field], message: 'doneWhen plus checks exceeds 8; split this workstream' })
   }
   const seen = new Set<string>()
-  for (const [i, component] of stream.components.entries()) {
+  for (const [i, component] of items.entries()) {
     const key = component.name.normalize('NFKC').toLowerCase()
-    if (seen.has(key)) ctx.addIssue({ code: 'custom', path: ['components', i, 'name'], message: 'duplicate component name in workstream' })
+    if (seen.has(key)) ctx.addIssue({ code: 'custom', path: [field, i, 'name'], message: 'duplicate name in workstream' })
     seen.add(key)
   }
   if (!stream.outcome.trim() || stream.doneWhen.some(item => !item.trim())) {
@@ -592,6 +606,7 @@ const componentStream = workstreamSchema.extend({
 })
 
 const executionBriefFields = {
+  deliverable: partText(384).optional().describe('Whole result the user can use, including form and completion boundary.'),
   reviewEverySteps: z.number().int().min(1).max(48).optional()
     .describe('Reviewed only. Completed steps without fresh progress evidence before a reminder. Default 12. Does not affect risk triggers or permissions.'),
   workstreams: z.array(workstreamSchema).min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
@@ -604,8 +619,18 @@ export const executionBriefInputSchema = z.object({
   workstreams: z.array(componentStream).min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
 }).strict().superRefine((value, context) => {
   validateExecutionBrief(value, context)
-  if (value.workstreams.some(s => s.components) && value.integration.some(item => !item.trim())) {
-    context.addIssue({ code: 'custom', path: ['integration'], message: 'component work needs nonblank integration checks' })
+  if (value.workstreams.some(s => s.units) && !value.deliverable) {
+    context.addIssue({ code: 'custom', path: ['deliverable'], message: 'units require an explicit final deliverable' })
+  }
+  if (value.deliverable) {
+    value.workstreams.forEach((s,i) => {
+      if (!s.units && !s.components && (!s.outcome.trim() || s.doneWhen.some(item => !item.trim()))) {
+        context.addIssue({ code: 'custom', path: ['workstreams', i], message: 'supply a nonblank outcome and checks' })
+      }
+    })
+  }
+  if ((value.deliverable || value.workstreams.some(s => s.components)) && value.integration.some(item => !item.trim())) {
+    context.addIssue({ code: 'custom', path: ['integration'], message: 'structured work needs nonblank integration checks' })
   }
 })
 
@@ -620,6 +645,7 @@ export type ExecutionBrief = z.infer<typeof executionBriefSchema>
 
 /** Public success receipt returned after Host-side atomic task admission. */
 const sharedContextSchema = z.object({
+  projectDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   origin: z.enum(['CODEX_TASK', 'RECOVERY_CONTINUATION']),
   rationale: z.string().max(768).optional(),
   agreement: z.string().max(3000),

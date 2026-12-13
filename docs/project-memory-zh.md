@@ -47,7 +47,7 @@
 
 复核日 2027-03-01
 
-结论 重连先用 dsh_recover 取当前任务状态及最近一次 Root 报告的 resumeMemory，再用 dsh_memory_read 核对来源、规则和最新方向。审查模式按当前 asOfSeq 读 dsh_review_context.workingHistory。按失败签名核对已做过的实验及反证。
+结论 重连先用 dsh_recover 取当前任务状态及最近一次 Root 报告的 resumeMemory，再用 dsh_memory_read 的 view=task 核对来源、交付物和最新方向。若 checkpointBehindPlan 为真，先对齐新指导再继续。审查模式按当前 asOfSeq 读 dsh_review_context.workingHistory。按失败签名核对已做过的实验及反证。
 
 依据 supervisor_report_failure 的输入和成功回执必须匹配，未返回、跨轮或签名错误的调用不进入历史。negativeEvidence 保留在后续里程碑之后。两者都来自工作模型，失败次数本身无法排除一个原因。
 
@@ -58,7 +58,7 @@
 - 证据 packages/mcp-server/src/review-context.ts b839efa521bd8f01b9d5c4fd2552d55ffff63051db7d9655bbc60615835a88e2
 - 证据 packages/mcp-server/src/fold.ts bddea5da06fbbbfe9bdaa6ae919866441c7f3b2204a70a3a940bf1ac58720e99
 - 证据 packages/mcp-server/tests/review-context.spec.ts c3502d609660d932c7c1878bd27a16eafc27de90fdd68032859c8c44d43a4826
-- 证据 packages/mcp-server/src/shared-memory.ts 79dba180ad719cc6d887548c15107da27f429d9818dd60498d76e9a42447c2be
+- 证据 packages/mcp-server/src/shared-memory.ts b93aa7e016e07bbec509f479e350b634e7a72424dc86eb0d5e643cc5bc7e4a49
 - 证据 packages/mcp-server/tests/shared-memory.spec.ts 110cd33c28ffe2086bc60fde78adb033e9ba48e1081c0ac83a3d8ef1ec1a4eca
 - 证据 packages/dsh-supervisor-tools/tests/memory-recovery.spec.ts a9ea77d25a3a4bea7e9fb95afc8c96c73326178d82530ad2b024de9900f738da
 
@@ -103,7 +103,7 @@
 
 复核日 2027-03-01
 
-结论 多部件任务在 reviewed 下为每个可独立验证的部件填写 components，注明用途、接口、目标和验证方法，同时保留整体验收项。简单任务可以省略。
+结论 多部件任务在 reviewed 下为每个可独立验证的部件填写 components，注明用途、接口、目标和验证方法，同时保留整体验收项。分析、调研等按 units 拆分，同一组只选一种。简单任务可以省略。
 
 依据 编译器在原 doneWhen 之后按序追加部件条件。X65 样例四组共十八项。即使所有整机条件都满足，缺计量轮证据仍不能按 criteria-v1 成功交接。内容真实性由监督端复核。
 
@@ -111,8 +111,27 @@
 
 失效条件 修改编译格式、条件索引、工作组上限、终审覆盖检查或旧版本适配后，重跑样例与漏项测试。
 
-- 证据 packages/mcp-server/src/task-prompt.ts c2fd9555fb6ba4acb75c2ddfe8c69c851dcb3414f2697c53f899e97b71375143
-- 证据 packages/mcp-server/src/contracts.ts eb8eefdd43462b299ccfa9056d5cfa0d19d6908563901cecb2d40834c66166ef
+- 证据 packages/mcp-server/src/task-prompt.ts f0aaf6633a396a5db0a62a5bc21a723ea81e694d1a227218f099b7f31eda1516
+- 证据 packages/mcp-server/src/contracts.ts 463c93b13da9084f54a5c96f8ad527e035aec01e42a0882c1cf4a3c52cf040a4
 - 证据 packages/mcp-server/tests/component-brief.spec.ts da544f16357cb3ed3fb7197d115dde864d04a7b561c23355a0b3118b78bc12ab
 - 证据 packages/dsh-supervisor-tools/src/review-evidence.ts ddb0b3ce377a156bbb6d61a550d2881fc01669d24c2fbee7aba2f796971067e6
 - 证据 docs/component-brief-zh.md 1518137ae4be35c715f03ac7320c11f45da8e7b87ec2a28e906a318065c11bdf
+
+## 跨领域任务拆分和项目记忆
+
+核验日 2026-12-13
+
+复核日 2027-03-01
+
+结论 先用 dsh_prepare 对照当前目标读取项目证据。把最终交付物和每项工作的目的、输入、输出、边界及复核手段写入任务。准入前若项目摘要改变，重新核对后再派发。
+
+依据 月度退货率样例的分母、分子和观察窗分别对应独立验收项。模拟更改明细后，旧摘要的首次派发被拒绝，已准入的相同请求重试仍只产生一次派发。
+
+验证 运行 `pnpm exec vitest run packages/mcp-server/tests/universal-task.spec.ts`，并运行 `node scripts/compile-brief.mjs config/examples/analysis.brief.json` 核对两组共五项。
+
+失效条件 项目筛选算法、准入快照、任务编译和请求去重契约变化时，重跑上述测试并检查首次派发和重试两条路径。
+
+- 证据 packages/mcp-server/tests/universal-task.spec.ts b36e45d2699efc1e7274f4524b1a9ffbf6de9657afdea799d73e208587cbd440
+- 证据 packages/mcp-server/src/gateway.ts 6e188ebae7ced33439a1606cebe0190c7db882630e48ca88f08967306b3555f1
+- 证据 packages/dsh-supervisor-tools/project-memory.mjs caabfce2c50a25d9df18137fd43957e32552dc16d35113924bc804dc6ecd397e
+- 证据 packages/dsh-supervisor-tools/working-memory.mjs be503054d65ab039b146236043ea5c4db64851c4113b4ee694338c2fb058e5ee

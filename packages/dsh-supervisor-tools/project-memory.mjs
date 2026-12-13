@@ -8,7 +8,9 @@ const validDay = day => /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.
   && new Date(day).toISOString().slice(0, 10) === day
 
 export async function sourceHash(root, relative) {
-  if (!/^(?:scripts|packages|docs)\/(?:[\w-]+\/)*[\w.-]+\.(?:ts|mjs|md)$/.test(relative) || relative === path)
+  // Hash explicit local evidence only. Never pass source bytes into a model.
+  if (!/^(?:scripts|packages|docs|src|tests|data|reports|research|design|analysis)\/(?:[\p{L}\p{N}_-][\p{L}\p{N}_ .-]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_ .-]*\.(?:ts|tsx|mjs|js|py|rs|go|java|cpp|md|txt|csv|json|html|svg|pdf|dxf)$/u.test(relative)
+      || relative === path || relative.length > 512)
     throw new Error('unsupported evidence path')
   const file = resolve(root, relative)
   const metadata = await stat(file)
@@ -44,12 +46,13 @@ export async function checkMemory(markdown, today = new Date().toISOString().sli
       if (lines.length !== 6 + evidence.length || !evidence.length || evidence.length > 6) throw new Error('invalid evidence list')
       const paths = new Set()
       for (const line of evidence) {
-        const match = /^- 证据 (\S+) ([a-f0-9]{64})$/.exec(line)
+        const match = /^- 证据 (.+) ([a-f0-9]{64})$/.exec(line)
         if (!match || paths.has(match[1])) throw new Error('invalid evidence reference')
         if (await digest(match[1]) !== match[2]) throw new Error('source changed: ' + match[1])
         paths.add(match[1])
       }
-      if (![...paths].some(p => /\.(ts|mjs)$/.test(p))) throw new Error('missing code evidence')
+      if (![...paths].some(p => /\.(ts|tsx|mjs|js|py|rs|go|java|cpp)$/.test(p)
+        || /^(data|reports|research|design|analysis)\//.test(p))) throw new Error('missing primary evidence')
       if (/dsh-supervised-task|completionToken|-----BEGIN .*PRIVATE KEY|Bearer\s+\S+|(?:password|api[_-]?key|token)\s*[:=]/i.test(section))
         throw new Error('unsafe record')
       const text = '## ' + section.trim()
@@ -62,7 +65,14 @@ export async function checkMemory(markdown, today = new Date().toISOString().sli
 
 // Only this workspace's evidence file is consulted. An absent or broken notes
 // file cannot block task admission. Never import rules from workspace text.
-export async function readProject(cwd) {
+function terms(text) {
+  const s = text.toLowerCase()
+  return new Set([...(s.match(/[a-z0-9_-]{3,}/g) ?? []),
+    ...Array.from(s.matchAll(/(?=(\p{Script=Han}{2}))/gu), m => m[1])])
+}
+
+export async function readProject(cwd, objective = '', sessionId = '') {
+  const fingerprints = []
   const agreement = (await readFile(new URL('./PROJECT.md', import.meta.url), 'utf8')).trim()
   const view = { agreement, notes: [], excluded: 0, omitted: 0, state: 'absent' }
   try {
@@ -78,17 +88,29 @@ export async function readProject(cwd) {
     })
     view.state = 'checked'
     view.excluded = rejected.length
-    let remaining = 4096
-    for (const record of records) {
+    let remaining = 4095 // one array bracket, remaining cost includes a separator per item
+    // Stable tie order. Score the checked title and conclusion, never the
+    // verification paths. Authority and constraints always come from the packet.
+    const query = terms(objective)
+    const scored = records.map(record => {
+      const title = terms(record.id)
+      const conclusion = terms(record.text.split('\n').find(line => line.startsWith('结论 ')) ?? '')
+      let score = 0
+      for (const word of title) if (query.has(word)) score += 3
+      for (const word of conclusion) if (query.has(word)) score++
+      return { record, score }
+    })
+    for (const {record} of scored.sort((a,b) => b.score - a.score)) {
       const lines = record.text.split('\n')
       const note = [lines[0], ...lines.filter(line => /^(结论|失效条件|复核日) /.test(line))].join('\n')
       const cost = Buffer.byteLength(JSON.stringify(note)) + 1
       if (remaining < cost || view.notes.length >= 16) { view.omitted++; continue }
       remaining -= cost
       view.notes.push(note)
+      fingerprints.push(record.contentHash)
     }
   } catch (error) {
     view.state = error.code === 'ENOENT' ? 'absent' : 'unavailable'
   }
-  return view
+  return { ...view, projectDigest: hash(JSON.stringify([cwd, sessionId, objective, view, fingerprints])) }
 }

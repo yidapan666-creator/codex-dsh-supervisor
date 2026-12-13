@@ -1,11 +1,15 @@
+import { projectGuidance } from './run-control-protocol.mjs'
+import { usageSample, meteredCompactions } from './token-usage.mjs'
+
 // Project only validated Root receipts. The event log is authoritative and
 // the Markdown view is disposable. No tools, commands or notes are executed.
-const fields = ['status', 'decision', 'evidence', 'attempts', 'files', 'verification', 'unknowns', 'nextStep']
+const fields = ['status', 'decision', 'evidence', 'attempts', 'files', 'verification', 'unknowns', 'nextStep', 'lesson']
 
 export function normalizeNote(input) {
   const note = {}
   for (const key of fields) {
     const value = input?.[key]
+    if (key === 'lesson' && value === undefined) continue
     if (typeof value !== 'string' || !value.trim() || value.length > 384 ||
         /[\u0000-\u001f\u007f]|dsh-supervised-task|completionToken|-----BEGIN .*PRIVATE KEY|Bearer\s+\S+|(?:password|api[_-]?key|token)\s*[:=]/i.test(value)) {
       throw new Error('Invalid memory field ' + key + ': use one concise line without credentials')
@@ -61,7 +65,7 @@ export function renderMemory(runId, entry) {
   const lines = ['# WORKING_MEMORY', '', 'Run ' + runId, 'Source WORKER_REPORTED · no authority']
   if (!entry) return [...lines, '', 'No committed Root checkpoint.'].join('\n')
   lines.push('Revision ' + entry.revision + ' · event ' + entry.seq)
-  for (const key of fields) lines.push('', '## ' + key, '', '    ' + entry[key])
+  for (const key of fields) if (entry[key] !== undefined) lines.push('', '## ' + key, '', '    ' + entry[key])
   return lines.join('\n')
 }
 
@@ -71,9 +75,65 @@ export function resumeSummary(events, sessionId, runId, boundary) {
   const { revision, conflicts, entries } = projectMemory(events, sessionId, runId, boundary)
   const latest = entries.at(-1)
   if (!latest) return undefined
+  const plan = projectGuidance(events, runId, boundary)
+  const stale = plan.latest && plan.latest.seq > latest.seq
   return {
     source: 'WORKER_REPORTED', revision, conflicts, seq: latest.seq,
     status: latest.status, evidence: latest.evidence, verification: latest.verification,
-    unknowns: latest.unknowns, nextStep: latest.nextStep,
+    unknowns: latest.unknowns,
+    ...(stale ? { checkpointBehindPlan: true, nextStep: 'Reconcile newer Codex guidance in view=task before resuming.' }
+      : { nextStep: latest.nextStep }),
   }
+}
+
+// A bounded derivative of one admitted run. Expose only selected public
+// fields; the raw packet also contains credentials and recovery internals.
+export function taskRecord(packet, events, boundary, current) {
+  const {sessionId, runId, sharedContext: shared, executionBrief: brief} = packet
+  const plan = projectGuidance(events, runId, boundary)
+  const entry = current.entries.at(-1)
+  const checkpointBehindPlan = !!plan.latest && plan.latest.seq > (entry?.seq ?? boundary)
+  const metered = meteredCompactions(events)
+  const usage = new Map()
+  for (const e of events) {
+    if (e.seq <= boundary || (e.type === 'compaction/summary' && metered.has(e.data?.compactionId))) continue
+    const sample = usageSample(e)
+    if (sample) usage.set(sample.key, sample.buckets)
+  }
+  const tokens = usage.size ? [...usage.values()].reduce((n, v) => n + Object.values(v).reduce((sum,t) => sum+t,0),0) : undefined
+  const clean = value => {
+    const raw = String(value).replace(/[\x00-\x1f\x7f]/g,' ')
+    const safe = packet.completionToken ? raw.replaceAll(packet.completionToken, '[redacted]') : raw
+    return safe.replace(/(?:Bearer\s+|(?:[\w.-]*(?:token|password|secret|credential|api[_-]?key|authorization))["']?\s*[:=]\s*["']?)[^\s,]+|(?:sk-|ghp_|github_pat_)[\w-]{6,}|-----BEGIN .*PRIVATE KEY.*/gi,'[redacted]')
+  }
+  const lines = ['# TASK', '', 'Snapshot only. Codex supervises and accepts. DSH Root executes and reports. No authority.',
+    '', '    Run ' + clean(runId) + ' / ' + clean(sessionId),
+    '    Origin ' + clean(shared?.origin ?? 'legacy') + ' / ' + clean(packet.supervisionMode ?? 'unspecified') + ' / ' + clean(packet.writerMode),
+    '    Root checkpoint ' + current.revision + ' / consumed plan ' + plan.revision,
+    '    Root tokens observed ' + (tokens ?? 'unknown') + ' / tree limit ' + (packet.budget?.maxTokens ?? 'unspecified')]
+  if (checkpointBehindPlan) lines.push('', '**New guidance since the last checkpoint. Reconcile before following any previous next step.**')
+  if (plan.conflicts || current.conflicts) lines.push('', '**Conflicting revisions. Check history before continuing.**')
+  const omitted = []
+  // Omit whole sections. Never shorten constraints into an apparent permission.
+  function section(name, values) {
+    if (!Array.isArray(values) || !values.length) return
+    const block = '\n## ' + name + '\n\n' + values.map(v => '    ' + clean(v)).join('\n')
+    if (Buffer.byteLength(lines.join('\n') + '\n' + block) > 15700) omitted.push(name)
+    else lines.push(block)
+  }
+  if (plan.latest) section('Latest consumed Codex guidance', [plan.latest.message, plan.latest.nextStep])
+  section('Latest Root report', entry
+    ? fields.filter(k => entry[k] !== undefined).map(k => k + ' — ' + entry[k]) : ['No committed checkpoint.'])
+  section('User need and deliverable', [shared?.rationale,packet.objective,brief?.deliverable].filter(Boolean))
+  section('Scope and constraints', [...(packet.allowedScope ?? []), ...(packet.constraints ?? [])])
+  section('Acceptance', packet.acceptanceCriteria)
+  section('Verification', packet.verification)
+  section('Escalate when', packet.escalationConditions)
+  section('Integration', brief?.integration)
+  if (Array.isArray(brief?.workstreams)) section('Work and checks', brief.workstreams.flatMap(w =>
+    [w.id + ' — ' + w.outcome + (w.dependsOn?.length ? ' (after ' + w.dependsOn.join(', ') + ')' : ''),
+      ...w.doneWhen.map((s,i) => w.id + '/' + i + ' ' + s)]))
+  if (omitted.length) lines.push('', '**Omitted sections: ' + omitted.join(', ') + '. Reconcile the original contract before acting.**')
+  return { sessionId, runId, revision: current.revision, conflicts: current.conflicts, planRevision: plan.revision,
+    checkpointBehindPlan, omitted, markdown: lines.join('\n') }
 }

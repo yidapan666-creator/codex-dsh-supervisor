@@ -1,6 +1,6 @@
 import { resumeSummary } from '../../dsh-supervisor-tools/working-memory.mjs'
 import { readProject } from '../../dsh-supervisor-tools/project-memory.mjs'
-import { runMemory, memoryHistoryAddress } from './shared-memory.js'
+import { runMemory, memoryHistoryAddress, memoryReadAddress } from './shared-memory.js'
 import { type ExecutionControlInput, type ExecutionState } from './execution-control.js'
 import { projectPlanCheck, routePlanCheck } from './plan-check.js'
 import { buildReviewContext, reviewContextInputSchema, type ReviewContextInput, type ReviewContext } from './review-context.js'
@@ -635,7 +635,16 @@ export class GatewayManager {
     throw new Error(`session ${taskId} was not found on any reachable configured DSH Host`)
   }
 
+  async prepare(input: { sessionId: string; objective: string }) {
+    const connection = await this.locate(input.sessionId)
+    const snapshot = await connection.refreshSession(input.sessionId)
+    if (!snapshot.cwd) throw new Error('task session has no authoritative cwd')
+    const project = await readProject(snapshot.cwd, input.objective, input.sessionId)
+    return { sessionId: input.sessionId, modelCallsUsed: 0, ...project }
+  }
+
   async task(input: SessionAddress & {
+    projectDigest?: string | undefined
     requestId?: string | undefined
     rationale?: string | undefined
     objective: string
@@ -678,7 +687,16 @@ export class GatewayManager {
       }
       writerMode = parentEntry.packet.writerMode
     }
-    const detailed = input.executionBrief?.reviewEverySteps !== undefined
+    const structured = input.executionBrief?.deliverable !== undefined || input.executionBrief?.workstreams.some(s => s.units)
+    if (structured && !input.parentRunId) {
+      const absent = (v: string[] | undefined) => !v?.length || v.some(t => !t.trim())
+      if (!input.projectDigest || !input.rationale?.trim() || !input.objective.trim()
+        || absent(input.constraints) || absent(input.acceptanceCriteria) || absent(input.verification)
+        || absent(input.escalationConditions) || (writerMode === 'writer' && absent(input.allowedScope))) {
+        throw new Error('Structured task requires dsh_prepare projectDigest, rationale, objective, constraints, acceptanceCriteria, verification, escalationConditions and explicit writer allowedScope')
+      }
+    }
+    const detailed = structured || input.executionBrief?.reviewEverySteps !== undefined
       || input.executionBrief?.workstreams.some(s => s.components !== undefined)
     let supervisionMode = resolveSupervisionMode(writerMode, input.supervisionMode ?? (detailed ? 'reviewed' : undefined))
     let terminalReviewContract = supervisionMode === 'reviewed' ? 'criteria-v1' as const : undefined
@@ -743,11 +761,12 @@ export class GatewayManager {
       }
     }
     if (detailed && (supervisionMode !== 'reviewed' || terminalReviewContract !== 'criteria-v1')) {
-      throw new Error('components and reviewEverySteps require reviewed supervision with criteria-v1')
+      throw new Error('structured briefs, components and reviewEverySteps require reviewed supervision with criteria-v1')
     }
     const requestDigest = createHash('sha256').update(JSON.stringify({
       sessionId,
       rationale: input.rationale,
+      projectDigest: input.projectDigest,
       objective: input.objective,
       writerMode,
       // Preserve the pre-supervision-mode digest for omitted/default calls so
@@ -788,6 +807,10 @@ export class GatewayManager {
       throw new Error('reviewed supervision currently requires agentPreset "standard": PTC code execution times out while awaiting review. Do not downgrade supervision or redispatch existing work automatically; keep observing any existing run.')
     }
 
+    const project = alreadyVisible ? undefined : await readProject(snapshot.cwd, input.objective, sessionId)
+    if (project && input.projectDigest !== undefined && input.projectDigest !== project.projectDigest) {
+      throw new Error('Project memory or objective changed after preparation. Call dsh_prepare again and reconcile before dispatch.')
+    }
     const reasoningEffort = input.reasoningEffort ?? this.config.defaultReasoningEffort
     let provider = input.provider ?? this.config.defaultProvider
     let model = input.model ?? this.config.defaultModel
@@ -815,7 +838,7 @@ export class GatewayManager {
       ? runMemory(snapshot.events, { sessionId, runId: input.parentRunId }) : undefined
     const sharedContext = alreadyVisible
       ? previous?.schemaVersion === 2 ? previous.sharedContext : undefined
-      : { ...await readProject(snapshot.cwd), origin: input.parentRunId ? 'RECOVERY_CONTINUATION' : 'CODEX_TASK',
+      : { ...project, origin: input.parentRunId ? 'RECOVERY_CONTINUATION' : 'CODEX_TASK',
           rationale: input.rationale,
           ...(parent && 'markdown' in parent && parent.revision ? { parentCheckpoint: parent.markdown } : {}) }
     const packet = taskPacketV2Schema.parse({
@@ -1502,8 +1525,8 @@ export class GatewayManager {
     return observation
   }
 
-  async memory(input: { sessionId: string; runId: string; asOfSeq?: number | undefined; beforeRevision?: number | undefined; limit?: number | undefined }, history = false) {
-    const address = memoryHistoryAddress.parse(input)
+  async memory(input: { view?: 'task' | 'checkpoint' | undefined; sessionId: string; runId: string; asOfSeq?: number | undefined; beforeRevision?: number | undefined; limit?: number | undefined }, history = false) {
+    const address = history ? memoryHistoryAddress.parse(input) : memoryReadAddress.parse(input)
     const connection = await this.locate(address.sessionId)
     const snapshot = await connection.refreshSession(address.sessionId)
     return runMemory(snapshot.events, address, history)

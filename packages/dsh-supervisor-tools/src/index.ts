@@ -1,4 +1,4 @@
-import { normalizeNote, projectMemory, renderMemory, resumeSummary } from '../working-memory.mjs'
+import { normalizeNote, projectMemory, renderMemory, resumeSummary, taskRecord } from '../working-memory.mjs'
 import { join } from 'node:path'
 import { generatedContext, projectGuidance } from '../run-control-protocol.mjs'
 import { usageSample, meteredCompactions } from '../token-usage.mjs'
@@ -382,6 +382,10 @@ type TaskIdentity = {
   allowedScope?: unknown
   terminalReviewContract?: unknown
   reviewWorkstreams?: unknown
+  executionBrief?: unknown
+  verification?: unknown
+  escalationConditions?: unknown
+  budget?: unknown
   schemaVersion: 1 | 2
   sessionId: string
   runId?: string | undefined
@@ -568,23 +572,32 @@ function rootMemory(session: RuntimeSession | undefined, address: { sessionId: s
 // never changes resume semantics: both readers always fold the durable events.
 const mirrors = new Map<string, Promise<void>>()
 export function mirrorCheckpoint(session: RuntimeSession, event: RuntimeEvent): Promise<void> | undefined {
-  if (session.header.parentSession !== undefined || !['tool/result', 'tool/code-dispatch'].includes(event.type)) return
+  if (session.header.parentSession !== undefined || !['tool/result', 'tool/code-dispatch', 'user/message', 'turn/end'].includes(event.type)) return
+  const receipt = event.type === 'tool/result' || event.type === 'tool/code-dispatch'
   const data = event.data as { message?: { content?: unknown }; content?: unknown }
-  if (!contentText(data?.message?.content ?? data?.content).includes('"baseRevision"')) return
+  if (receipt && !contentText(data?.message?.content ?? data?.content).includes('"baseRevision"')) return
   const boundary = latestTaskIdentityBoundary(session.events)
   const runId = boundary?.identity.runId
   const home = process.env.DSH_HOME
   if (!home || !boundary || !runId || !UUID_PATTERN.test(runId) || boundary.identity.sessionId !== session.header.id) return
   const current = projectMemory(session.events, session.header.id, runId, boundary.boundarySeq)
   const entry = current.entries.at(-1)
-  if (entry?.seq !== event.seq) return
+  if (receipt && entry?.seq !== event.seq) return
+  if (event.type === 'user/message' && boundary.boundarySeq !== event.seq
+    && projectGuidance(session.events, runId, boundary.boundarySeq).latest?.seq !== event.seq) return
+  const events = session.events.filter(e => e.seq >= boundary.boundarySeq && e.seq <= event.seq)
+  if (events.at(-1)?.seq !== event.seq) return
   const directory = join(home, 'dsh-gate', 'memory', runId)
   const work = (mirrors.get(directory) ?? Promise.resolve()).then(async () => {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     if (await realpath(directory) !== join(await realpath(home), 'dsh-gate', 'memory', runId)) throw new Error('Invalid memory directory')
-    const temporary = join(directory, randomUUID() + '.tmp')
-    await writeFile(temporary, renderMemory(runId, entry), { mode: 0o600, flag: 'wx' })
-    await rename(temporary, join(directory, 'WORKING_MEMORY.md'))
+    async function writeMirror(name: string, markdown: string) {
+      const temporary = join(directory, randomUUID() + '.tmp')
+      await writeFile(temporary, markdown, { mode: 0o600, flag: 'wx' })
+      await rename(temporary, join(directory, name))
+    }
+    if (receipt) await writeMirror('WORKING_MEMORY.md', renderMemory(runId, entry))
+    await writeMirror('TASK.md', taskRecord(boundary.identity, events, boundary.boundarySeq, current).markdown)
   }).catch(() => { console.warn('dsh-gate: memory mirror unavailable; read the run through memory tools') })
     .finally(() => { if (mirrors.get(directory) === work) mirrors.delete(directory) })
   mirrors.set(directory, work)
@@ -619,6 +632,8 @@ function latestTaskIdentityBoundary(
             identity: {
               schemaVersion: 2,
               objective: value.objective, sharedContext: value.sharedContext,
+              executionBrief: value.executionBrief, verification: value.verification,
+              escalationConditions: value.escalationConditions, budget: value.budget,
               acceptanceCriteria: value.acceptanceCriteria, constraints: value.constraints,
               supervisionMode: value.supervisionMode ?? (value.writerMode === 'read_only' ? 'delegated' : 'reviewed'),
               executionReviewContract: value.executionReviewContract,
@@ -2087,13 +2102,29 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.tools.register(defineTool({
     name: 'supervisor_memory_read',
     description: 'Root only. After reconnect or compaction read the pinned objective, agreement, plan revision and latest WORKING_MEMORY.md. No permission or approval is implied.',
-    parameters: memoryAddress,
+    parameters: { ...memoryAddress,
+      revision: { type: 'integer', description: 'Read one earlier committed Root checkpoint by positive revision, without current guidance. Omit for the latest view.' },
+      view: { type: 'string', enum: ['checkpoint', 'task'],
+      description: 'task returns TASK.md with pinned requirements, checks, latest report and consumed guidance. Default checkpoint returns the compact working note.' } },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: { memory: { type: 'json', required: true } } },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec) {
       const { current, boundary, session } = rootMemory(exec.agent?.session, args)
+      if (args.revision !== undefined) {
+        if (args.view === 'task' || !Number.isSafeInteger(args.revision) || args.revision < 1 || args.revision > current.revision) {
+          throw new Error('Use a committed positive checkpoint revision without view=task')
+        }
+        return { memory: JSON.parse(JSON.stringify({
+          sessionId: args.sessionId, runId: args.runId, revision: args.revision, historical: true,
+          markdown: renderMemory(args.runId, current.entries[args.revision - 1]),
+        })) }
+      }
+      if (args.view === 'task') {
+        const events = session.events.filter(e => e.seq >= boundary.boundarySeq)
+        return { memory: JSON.parse(JSON.stringify(taskRecord(boundary.identity, events, boundary.boundarySeq, current))) }
+      }
       return { memory: JSON.parse(JSON.stringify({
         sessionId: args.sessionId, runId: args.runId,
         objective: boundary.identity.objective, sharedContext: boundary.identity.sharedContext,
@@ -2112,6 +2143,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     parameters: {
       ...memoryAddress,
       baseRevision: { type: 'integer', required: true },
+      lesson: { type: 'string', description: 'Optional candidate for Codex review. State applicability, evidence locator, repeatable check and invalidation condition. Never edits project memory.' },
       status: { type: 'string', required: true, description: 'Current phase and achieved outcome.' },
       decision: { type: 'string', required: true, description: 'Chosen approach and basis. Distinguish proposals from approvals.' },
       evidence: { type: 'string', required: true, description: 'Concrete paths, tests or event locators for the findings.' },

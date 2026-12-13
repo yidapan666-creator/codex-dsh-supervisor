@@ -50,6 +50,10 @@ try {
   }
   assert.ok(tool('dsh_task')?.outputSchema?.properties?.sharedContext)
   const brief = tool('dsh_task').inputSchema.properties.executionBrief.properties
+  assert.equal(tool('dsh_prepare')?.annotations?.readOnlyHint, true)
+  assert.ok(tool('dsh_task').inputSchema.properties.projectDigest)
+  assert.ok(brief.deliverable && brief.workstreams.items.properties.units)
+  assert.ok(tool('dsh_memory_read').inputSchema.properties.view)
   assert.ok(brief.reviewEverySteps && brief.workstreams.items.properties.components)
   assert.ok(tool('dsh_task').outputSchema.properties.boardKey)
   assert.ok(tool('dsh_recover')?.outputSchema?.properties?.resumeMemory)

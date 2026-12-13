@@ -60,7 +60,12 @@ export function normalizeExecutionBrief(objective: string, input?: ExecutionBrie
   const parsed = executionBriefInputSchema.parse(input)
   // Preserve every existing index and the original wire shape for plain briefs.
   // Never truncate a verification condition or send the source fields a second time.
-  const workstreams = parsed.workstreams.map(({ components, ...stream }) => {
+  const workstreams = parsed.workstreams.map(({ components, units, ...stream }) => {
+    if (units) {
+      const checks = units.map(u =>
+        `[Unit ${u.name}] Purpose: ${u.purpose} | In: ${u.inputs} | Out: ${u.outputs} | Limits: ${u.limits} | Verify: ${u.verify}`)
+      return { ...stream, doneWhen: [...stream.doneWhen, ...checks] }
+    }
     if (!components) return stream
     const checks = components.map(p =>
       `[Component ${p.name}] Purpose: ${p.purpose} | I/O: ${p.interfaces} | Target: ${p.target} | Verify: ${p.verify}`)
@@ -107,9 +112,12 @@ export function compileTaskPrompt(packet: TaskPacketV2): string {
     + `${TASK_PACKET_START}\n${JSON.stringify(packet)}\n${TASK_PACKET_END}\n\n`
     + `<dsh-execution-contract profile="${TASK_INSTRUCTION_PROFILE}">\n`
     + '- Treat the task packet as the binding scope, authority, acceptance, verification, and escalation contract; the human objective remains primary.\n'
-    + '- Work in this order: inspect evidence; choose the smallest coherent approach; implement within scope; run focused verification after coherent edits; run the declared/full verification before handoff.\n'
+    + '- Work in this order: inspect evidence; choose the smallest coherent approach; implement within scope; verify each coherent result; check the integrated deliverable against the declared criteria before handoff.\n'
     + '- Resolve routine in-scope engineering choices yourself. Use granted direct children only when useful, retain Root ownership, and integrate their results before the final handoff.\n'
     + '- Treat executionBrief as a bounded work map, not extra authority or a rigid script. Respect dependencies; validate assumptions; delegate child_candidate workstreams only when useful; and keep shared interfaces, cross-stream conflicts, integration, and final verification under Root ownership.\n'
+    + (packet.executionBrief?.deliverable
+      ? '- Before acting, check the user intent, deliverable, limits and dependencies. Challenge unsupported assumptions. Verify each output and the integrated result. Use checks appropriate to this domain.\n'
+      : '')
     + (packet.executionBrief?.workstreams.some(s => s.doneWhen.some(c => c.startsWith('[Component ')))
       ? '- For each component report its own result and evidence locator. Separate design calculations from physical tests. Check mating interfaces together and flag unknowns before dependent work.\n'
       : '')

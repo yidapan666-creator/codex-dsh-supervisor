@@ -4,7 +4,7 @@ An MCP harness for Codex to direct, supervise, and review durable coding work ex
 
 > The product is **Codex MCP Harness**, previously Codex DSH Supervisor. The GitHub repository remains `yidapan666-creator/codex-dsh-supervisor`; installation and download URLs are unchanged. Published packages, CLI, MCP endpoints, skill identifiers, and state directories retain their existing names for compatibility. Codex supervises; DSH executes.
 
-[System workflow](docs/diagrams/dsh-supervision-workflow.svg) · [Reviewed control loop](docs/diagrams/reviewed-supervision-control-loop.svg) · [中文快速上手](docs/quickstart-zh.md) · [双模型协作与 Antigravity 对照](docs/antigravity-orchestration-zh.md) · [部件规范与可调检查](docs/component-brief-zh.md) · [协作时间线与额度对照](docs/supervision-board-zh.md) · [Deployment guide](DEPLOYMENT.md)
+[System workflow](docs/diagrams/dsh-supervision-workflow.svg) · [Reviewed control loop](docs/diagrams/reviewed-supervision-control-loop.svg) · [中文快速上手](docs/quickstart-zh.md) · [双模型协作与 Antigravity 对照](docs/antigravity-orchestration-zh.md) · [跨领域派发与任务记忆](docs/shared-memory-zh.md) · [部件规范与可调检查](docs/component-brief-zh.md) · [协作时间线与额度对照](docs/supervision-board-zh.md) · [Deployment guide](DEPLOYMENT.md)
 
 ## Quick start
 
@@ -110,6 +110,14 @@ Only the thin `@yidapan666/dsh-gate` installer is published to npm. It downloads
 
 
 ### Project memory and candidate checks
+
+Before planning a new task, call `dsh_prepare` with the session and objective.
+For a multi-step task, send back the same objective and `projectDigest`.
+Specify the final `executionBrief.deliverable`, then give each independent
+unit a purpose, inputs, outputs, limits and a check. See the
+[analysis example](config/examples/analysis.brief.json). After a reconnect,
+use `dsh_memory_read` with `view: "task"` to compare the latest Root report
+with consumed supervisor guidance before acting.
 
 Each new task pins the [supervision agreement](packages/dsh-supervisor-tools/PROJECT.md)
 and validated notes from its own workspace in the task packet and admission receipt.
