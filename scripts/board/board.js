@@ -16,6 +16,11 @@ const steps = [
 ]
 const demo = {id:'demo',label:'修复任务列表的分页重复问题',status:'COMPLETED',source:'示例',verdict:'验收通过',mode:'reviewed',count:steps.length,
   items:steps.map(([sender,title,message,field],i)=>({id:'step'+i,sender,receiver:sender==='root'?'codex':'root',title,message,fields:field?[field]:[]}))}
+fetch('/api/preferences',{headers:{'X-DSH-Board':'1'}}).then(r=>r.json()).then(({saved})=>{
+  const labels={economy:'节约',balanced:'均衡',engineering:'工程',critical:'关键任务'}
+  $('defaults').textContent='默认 · '+labels[saved?.reasoning.profile ?? 'balanced']+
+    (saved?.maxTokens ? ' · '+saved.maxTokens.toLocaleString('en-US')+' tokens' : '')+'　修改'
+}).catch(()=>{ $('defaults').textContent='查看派发偏好' })
 let runs = [], selected, preview = location.hash === '#demo', paused = false, refreshing = false
 let rendered, previousId, pinned = false
 function readFragment() {

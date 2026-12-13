@@ -16,58 +16,91 @@ for(const [role,title] of Object.entries(roles)) {
   select('routes',role+'Model',title+' 模型',['deepseek-flash','deepseek-v4-pro'])
   select('routes',role+'Effort',title+' 推理',['off','low','high','max'])
 }
-let profile
-function render() {
+let profile, policy, revision, busy=false
+const headers={'X-DSH-Board':'1'}
+function render(message) {
   if (!profile) return
-  const count=Number($('limit').value)
-  const reason=$('reason').value.trim()
-  const supervisor=Object.fromEntries(Object.keys(stageNames).map(k=>[k,$(k).value]))
-  const reasoning={profile,supervisor}
-  let pro=false
-  for(const key of Object.keys(roles)) {
-    const disabled=key==='worker' && !count
-    const model=$(key+'Model'), effort=$(key+'Effort')
-    model.disabled=effort.disabled=disabled
-    if(disabled) continue
-    if(model.value==='deepseek-v4-pro') pro=true
-    reasoning[key]={model:model.value,effort:effort.value}
-  }
-  if(reason) reasoning.reason=reason
-  $('copy').disabled=pro && !reason
-  $('status').textContent=$('copy').disabled ? '请先填写使用 Pro 的原因。' : '已生成参数，尚未调用模型。'
-  $('payload').textContent=$('copy').disabled ? '' :
-    JSON.stringify({supervisionMode:'reviewed',reasoning,authority:{maxDirectChildren:count}},null,2)
+  const hasWorkers=Number($('limit').value)>0
+  $('workerEffort').disabled=$('workerModel').disabled=!hasWorkers
+  const pro=$('rootModel').value==='deepseek-v4-pro' || (hasWorkers && $('workerModel').value==='deepseek-v4-pro')
+  const invalidBudget=!$('budget').validity.valid ||
+    ($('budget').value && !Number.isSafeInteger($('budget').valueAsNumber))
+  const error=invalidBudget ? '请输入正整数 token 上限，或留空。'
+    : pro && !$('reason').value.trim() ? '请填写使用 Pro 的原因。' : ''
+  $('save').disabled=busy || !!error
+  $('reset').disabled=busy
+  $('status').textContent=message || error || '偏好已修改，尚未保存。'
 }
-function activate(name,p) {
-  profile=name
-  for(const button of $('profiles').children) button.setAttribute('aria-pressed',String(button.value===name))
-  for(const key of Object.keys(stageNames)) $(key).value=p.supervisor[key]
+function collect() {
+  const maxDirectChildren=Number($('limit').value)
+  const reasoning={profile,supervisor:Object.fromEntries(Object.keys(stageNames).map(k=>[k,$(k).value]))}
   for(const key of Object.keys(roles)) {
-    $(key+'Model').value=p[key].model
-    $(key+'Effort').value=p[key].effort
+    if (key==='worker' && !maxDirectChildren) continue
+    reasoning[key]={model:$(key+'Model').value,effort:$(key+'Effort').value}
+  }
+  const reason=$('reason').value.trim()
+  if(reason) reasoning.reason=reason
+  const maxTokens=$('budget').valueAsNumber
+  return {reasoning,maxDirectChildren,...(maxTokens ? {maxTokens} : {})}
+}
+function activate(name,saved) {
+  profile=name
+  const p=policy.profiles[name]
+  const overrides=saved?.reasoning
+  for(const button of $('profiles').children) button.setAttribute('aria-pressed',String(button.value===name))
+  for(const key of Object.keys(stageNames)) $(key).value=overrides?.supervisor?.[key] ?? p.supervisor[key]
+  for(const key of Object.keys(roles)) {
+    $(key+'Model').value=(overrides?.[key]?.model ?? p[key].model).replace('deepseek-v4-flash','deepseek-flash')
+    $(key+'Effort').value=overrides?.[key]?.effort ?? p[key].effort
   }
   $('limit').replaceChildren()
   for(let i=0;i<=p.maxChildren;i++) $('limit').add(new Option(String(i),String(i)))
-  $('limit').value=String(p.maxChildren)
-  $('reason').value=''
+  $('limit').value=String(saved?.maxDirectChildren ?? p.maxChildren)
+  $('reason').value=overrides?.reason ?? ''
   render()
 }
-document.querySelector('main').addEventListener('input',render)
-$('copy').onclick=async()=>{
-  try {
-    await navigator.clipboard.writeText($('payload').textContent)
-    $('status').textContent='已复制。可粘贴到任务说明中。'
-  } catch { $('status').textContent='浏览器无法复制，请选中下方参数手动复制。' }
+function load(data,message) {
+  revision=data.revision
+  $('budget').value=data.saved?.maxTokens ?? ''
+  activate(data.saved?.reasoning.profile ?? policy.defaultProfile,data.saved)
+  render(message ?? (data.saved ? '已读取保存的偏好。' : '当前使用系统默认设置。'))
 }
-fetch('/policy.json').then(r=>r.json()).then(policy=>{
-  for(const [name,p] of Object.entries(policy.profiles)) {
+async function save(value) {
+  if (!revision || busy) return
+  busy=true
+  render('正在保存…')
+  const main=document.querySelector('main')
+  main.inert=true
+  try {
+    const res=await fetch('/api/preferences',{method:'PUT',headers:{...headers,'Content-Type':'application/json','If-Match':revision},
+      body:JSON.stringify(value)})
+    if (res.status===409) throw Error('另一个页面已修改偏好。请刷新后再编辑。')
+    if (res.status===400) throw Error('保存失败，请检查档位、预算及选择依据是否包含敏感信息。')
+    if (!res.ok) throw Error()
+    const data=await res.json()
+    busy=false
+    load(data,value ? '偏好已保存。回到 ChatGPT 对话即可派发新任务。' : '已恢复默认设置。')
+  } catch (e) {
+    busy=false
+    render(e.message || '未能确认偏好已保存，请刷新页面核对。')
+  } finally { main.inert=false }
+}
+document.querySelector('main').addEventListener('input',()=>render())
+$('save').onclick=()=>save(collect())
+$('reset').onclick=()=>save(null)
+Promise.all(['/policy.json','/api/preferences'].map(url=>fetch(url,{headers}).then(r=>{
+  if (!r.ok) throw Error()
+  return r.json()
+}))).then(([p,data])=>{
+  policy=p
+  for(const [name,preset] of Object.entries(policy.profiles)) {
     const button=document.createElement('button')
     const detail=document.createElement('small')
     button.value=name
-    detail.textContent=(p.root.model.endsWith('pro')?'Pro':'Flash')+' · '+p.root.effort+' · '+p.maxChildren+' 子任务'
+    detail.textContent=(preset.root.model.endsWith('pro')?'Pro':'Flash')+' · '+preset.root.effort+' · '+preset.maxChildren+' 子任务'
     button.append(names[name],detail)
-    button.onclick=()=>activate(name,p)
+    button.onclick=()=>activate(name)
     $('profiles').append(button)
   }
-  activate(policy.defaultProfile,policy.profiles[policy.defaultProfile])
-}).catch(()=>{ $('status').textContent='预设加载失败，请检查本地构建。' })
+  load(data)
+}).catch(()=>{ $('status').textContent='偏好加载失败。请核对看板版本和本机连接。' })

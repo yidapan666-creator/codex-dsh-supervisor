@@ -123,7 +123,7 @@
 
 复核日 2027-03-01
 
-结论 先用 dsh_prepare 对照当前目标读取项目证据。把最终交付物和每项工作的目的、输入、输出、边界及复核手段写入任务。准入前若项目摘要改变，重新核对后再派发。
+结论 先用 dsh_prepare 对照当前目标读取项目证据。把最终交付物和每项工作的目的、输入、输出、边界及复核手段写入任务。准入前若项目证据或已保存的派发偏好改变，重新核对后再派发。
 
 依据 月度退货率样例的分母、分子和观察窗分别对应独立验收项。模拟更改明细后，旧摘要的首次派发被拒绝，已准入的相同请求重试仍只产生一次派发。
 
@@ -132,7 +132,7 @@
 失效条件 项目筛选算法、准入快照、任务编译和请求去重契约变化时，重跑上述测试并检查首次派发和重试两条路径。
 
 - 证据 packages/mcp-server/tests/universal-task.spec.ts b36e45d2699efc1e7274f4524b1a9ffbf6de9657afdea799d73e208587cbd440
-- 证据 packages/mcp-server/src/gateway.ts c94b545d2db199bd2dc0362b09b2ba97b02b42770da4b2213dbf437bd98e6d6e
+- 证据 packages/mcp-server/src/gateway.ts 51a3415f8bb0a397c3322930a60f38bcc52950213e0f2a6da6c40b9d0e27a44a
 - 证据 packages/dsh-supervisor-tools/project-memory.mjs caabfce2c50a25d9df18137fd43957e32552dc16d35113924bc804dc6ecd397e
 - 证据 packages/dsh-supervisor-tools/working-memory.mjs 82a3a0286bf369fb9d4fb661520c2930fd31b058369783175b2da7912f3c2f7e
 
@@ -142,7 +142,7 @@
 
 复核日 2027-03-01
 
-结论 使用 dsh_prepare 预览 reasoning，核对 Host 返回的 Root 和子任务档位。Codex 侧的规划和验收档位属于建议。使用 Pro 需注明公开理由。
+结论 从对话派发时用 dsh_prepare 读取已保存的偏好和项目记忆，仅显式传入本次覆盖项，核对 Root 和子任务档位。Codex 侧的规划和验收档位属于建议。使用 Pro 需注明公开理由。
 
 依据 本机目录以 deepseek-v4-flash 提供 Flash，四套预设可通过预检。原生循环搭配模拟供应商能将 Root 和子任务分别送往不同档位。请求配置只能说明送出的参数，不能确认后端模型版本。
 
@@ -150,9 +150,30 @@
 
 失效条件 供应商目录、DSH 请求处理顺序、模型名称、预算统计或客户端控制接口变化时重新核对，不能沿用此前的成本判断。
 
-- 证据 packages/mcp-server/src/reasoning.ts 289c7b4382aa02013ad0ee88c1c8992a39b5082476e176fa5b6113f76c4a34bc
+- 证据 packages/mcp-server/src/reasoning.ts 2c465ff63df6ee4bdee4c42975fde03ce3aa8dd91106427b310304eb2be17f51
 - 证据 packages/mcp-server/src/reasoning-policy.json 11aee165146f1035cabc9be1c1aaad977402668bc2fbb1ec339af6f5bfe6593e
 - 证据 packages/mcp-server/tests/reasoning.spec.ts 9e96838ece8750a53f42ea9ccfbb27b072e24eb4132c9bfb5ba32e37908a7feb
 - 证据 packages/dsh-supervisor-tools/tests/provider-native-boundary.spec.ts fce45eda8c982580deb5ebd48ee5ec5ab75cf71b2c5a2bdc316ccf8aded10d32
 - 证据 packages/dsh-supervisor-tools/src/model-route.ts 542292f513a4ed6a61626c0f5371b115543e7c1c9190f189e05d5829f09f0a21
-- 证据 docs/reasoning-policy-zh.md 47af68480e8373b4893aaba9ad624ba4419ad317b6310a4773421df7ec85af91
+- 证据 docs/reasoning-policy-zh.md 4bfcd99de6bf4e9005273d0a37f0c365345c2735ba2b3bd3b19569f3782be63e
+
+## 对话派发和看板偏好如何衔接
+
+核验日 2026-12-13
+
+复核日 2027-03-01
+
+结论 用户在当前对话派发任务。看板只保存默认偏好和展示进度。旧 MCP 需要监督端用 scripts/chat-preferences.mjs 读取兼容参数，不能独立指定子任务模型。
+
+依据 临时目录保存工程预设和六万 token 上限，刷新后能从准备结果读回。临时关闭子任务或更换 Root 档位不改默认值。首次派发拒绝过期摘要，已准入请求可用原参数对账。
+
+验证 运行 `pnpm exec vitest run packages/mcp-server/tests/chat-preferences.spec.ts scripts/tests/supervision-board.spec.ts`，核对预算覆盖、版本冲突、恢复默认和拒绝跨站写入。
+
+失效条件 看板和 MCP 运行于不同安装目录、请求摘要字段改变或路由接口升级后，重新验证继承与重试。
+
+- 证据 packages/mcp-server/src/chat-preferences.ts 7fb965174e962f6a1af0f3f31a0ee6332fdc1246cc3493970f312c8a7d4cf01e
+- 证据 packages/mcp-server/tests/chat-preferences.spec.ts 9e3a971caef18ce40374e17175bbfda8b4d1dea11e92be87b9d4af75bf340f50
+- 证据 scripts/chat-preferences.mjs 0a5fb235c931ecf137bbd116a85d02fc9775ea189aa1eecb23d15fd33e730fe8
+- 证据 scripts/board/server.mjs 029c9b8ff24457dcb44a887a445d08ae027c7986ed393bfebb4a28401ba5b292
+- 证据 scripts/board/reasoning.js 69ea34cdd6322bd5c492a1e24d66d98cb5f9d02b786571c0277002b680739311
+- 证据 scripts/tests/supervision-board.spec.ts 32d1dcefe8f324e37b85f71d58c976b2e053d64b0b03b991b4f69af308664853

@@ -1,14 +1,15 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>推理策略 · DSH Gate</title>
+<title>派发偏好 · DSH Gate</title>
 <link rel="stylesheet" href="/board.css"><script defer src="/reasoning.js"></script>
 </head><body>
 <header><div class="wrap bar"><strong><i>G</i>DSH Gate</strong><a href="/">返回协作时间线</a></div></header>
 <main class="wrap spec policy">
-<div class="meta"><span class="badge">本地预览</span>只生成参数，不提交任务，也不修改当前会话</div>
-<h1>分配一次任务的推理预算</h1>
-<p>先选预设，再按需调整。切换预设会重置下方选项。选择 Pro 必须说明原因。</p>
+<div class="meta"><span class="badge">本机设置</span>适用于连接这套 Gate 的新任务</div>
+<h1>聊天派发偏好</h1>
+<p>任务直接在 ChatGPT 对话里说。这里设置默认值，单次要求以对话为准。保存不会启动任务或改变正在执行的任务。</p>
+<p class="note">切换预设会重置模型和子任务设置，保留你填的预算。</p>
 <div class="presets" id="profiles"></div>
 <div class="grid">
 <section class="panel box"><h2>GPT 监督</h2><p>建议档位，实际由客户端控制。普通进度由 Gate 汇总。</p>
@@ -19,10 +20,12 @@
 <label>直属子任务上限<select id="limit"></select></label>
 </section></div>
 <article class="panel box">
-<label for="reason">选择依据 <span class="note">填入会公开显示的简短理由，不含密钥</span></label>
+<h2>用量与选择依据</h2>
+<label>整项任务的 DSH token 上限<input type="number" min="1" step="1" id="budget" placeholder="沿用部署设置"></label>
+<p class="note">包括 Root 和全部子任务。可在对话中指定本次上限，例如「这次不超过 6 万 token」。</p>
+<label for="reason">选择依据 <span class="note">Pro 必填，随任务公开。请勿填写密钥。</span></label>
 <input id="reason" maxlength="160" placeholder="例如，装配公差相互耦合，需要联合复算">
 <p role="status" id="status"></p>
-<div class="top"><h2>本次派发参数</h2><button id="copy" disabled>复制参数</button></div>
-<pre id="payload"></pre>
-<p>交给 Codex 合入本次任务。准备时传同一份 reasoning 和顶层 maxDirectChildren，正式派发时将数量放入 authority。已有的范围、验收条件和预算仍须保留。</p>
+<div class="tools"><button id="save" disabled>保存偏好</button><button id="reset" disabled>恢复默认</button></div>
+<p class="note">新版 Gate 在派发前读取偏好。旧版连接需要由监督端读取兼容设置，仅支持 Root 模型、推理强度、子任务数量和预算。</p>
 </article></main></body></html>

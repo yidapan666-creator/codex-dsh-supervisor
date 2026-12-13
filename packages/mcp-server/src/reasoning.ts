@@ -57,7 +57,8 @@ export function resolvePlan(plan:ReturnType<typeof requestedPlan>, catalog:Catal
     }
     return {requestedModel:request.model,model:candidate.id,effort:request.effort}
   }
-  return modelPlanSchema.parse({...plan,root:match(plan.root),worker:plan.worker && match(plan.worker)})
+  const {root, worker, ...rest} = plan
+  return modelPlanSchema.parse({...rest,root:match(root),...(worker ? {worker:match(worker)} : {})})
 }
 
 export function selection(plan:ModelPlan) {

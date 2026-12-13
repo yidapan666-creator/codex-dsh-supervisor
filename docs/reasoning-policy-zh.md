@@ -1,5 +1,13 @@
 # 按任务分配模型和推理强度
 
+## 从当前 ChatGPT 对话派发
+
+在对话里直接说「交给 DSH，检查这次改动并给我测试结果」。Codex 从对话整理目标、边界和验收条件，派发后在原对话反馈。网页只负责保存偏好和查看过程。无需把任务再输一遍，也不需要用户操作 JSON。
+
+在[协作看板](supervision-board-zh.md)打开「派发偏好」，可以保存预设、各阶段的建议档位、执行模型、直属子任务上限和可选的整树 token 预算。偏好按本机 Gate 安装目录隔离，所有连接该安装的工作区共享。保存后关闭网页仍有效。恢复默认只清除这份偏好。原始预设见 [reasoning-policy.json](../packages/mcp-server/src/reasoning-policy.json)。
+
+对话里临时说「这次只用一个 Root，预算 6 万」，Codex 在本次任务将子任务数量设为零、覆盖预算。只改某个档位时保留其余选项。显式指定另一个预设会切换整套模型选项和对应数量上限，预算仍独立计算。单次要求不会回写偏好，不影响已开始的任务。
+
 ## 用一句话指定
 
 > 这次用工程模式。GPT 派发 High，普通异常 Medium，关键决策 High，验收 XHigh。DSH 主任务 Flash High，最多开一个 Flash Low 子任务做资料整理。整棵任务树上限 9 万 token，达到 70% 时检查剩余工作。
@@ -13,12 +21,10 @@
 | engineering | high | medium | high | xhigh | Flash high | Flash high | 3 |
 | critical | xhigh | high | xhigh | xhigh | Pro high | Flash high | 4 |
 
-配置来自 [reasoning-policy.json](../packages/mcp-server/src/reasoning-policy.json)。修改默认值要重新构建并使用同一构建的 MCP 和 Host。单次派发可在[协作看板](supervision-board-zh.md)的「推理策略」页调整并复制参数。编辑只保留在当前页面，不改变全局设置。
-
 ## 派发和恢复
 
-1. 在 standard 会话调用 dsh_prepare，传 sessionId、objective、下面的 reasoning 和顶层 maxDirectChildren。检查 modelPlan 和项目证据。只查询模型目录不会发起推理。
-2. 给 dsh_task 传相同的 sessionId、objective、准备结果的 projectDigest 和新的 requestId。把下方片段合入完整任务。保留用户要求、范围、验收、升级条件和子任务授权。复杂任务参考[通用派发说明](shared-memory-zh.md)。
+1. Codex 在 standard 会话调用 dsh_prepare，传 sessionId 和 objective。省略 reasoning 和 maxDirectChildren 继承已保存偏好。检查 chatPreferences、modelPlan 和项目证据。需要临时覆盖时只传本次修改项。
+2. 给 dsh_task 传相同的 sessionId、objective、准备结果的 projectDigest 和新的 requestId。下方片段仅示范显式覆盖，准备时将数量放在顶层 maxDirectChildren。首次派发前若偏好发生变化，Codex 重新读取并核对。保留用户要求、范围、验收、升级条件和子任务授权。复杂任务参考[通用派发说明](shared-memory-zh.md)。
 3. 对照回执中的 modelPlan。子任务上限可以收紧到零。启用的直属子任务共用一套 worker 配置。Host 在普通对话请求准备时应用对应档位，发送前再次核对。辅助请求如上下文压缩有独立路径。模型配置不能代替写入权限。
 4. 重连先查旧任务。相同 requestId 和相同输入的重试沿用原计划。使用 parentRunId 续做时省略 reasoning 和旧式模型参数。遇到能力不足，先向监督端提交证据和建议，运行中不自动升级 Pro。
 
@@ -37,7 +43,9 @@
 }
 ```
 
-在当前默认部署上，使用 deliverable 或 units 的新任务自动选择 balanced。建议显式指定 reasoning，特别是从旧配置升级时。显式旧式 provider、model、reasoningEffort，或自定义非默认供应商、模型、档位的部署保留原路径。旧的简单任务也保留原路径。旧式参数与 reasoning 不能混用。预设限 deepseek-official 和 reviewed。
+未保存偏好时，默认部署上使用 deliverable 或 units 的新任务选择 balanced。已保存偏好时，新版 MCP 通过 projectDigest 绑定并自动读取该次准备时的设置。显式旧式 provider、model、reasoningEffort，或自定义非默认供应商、模型、档位的部署保留原路径。旧的简单任务也保留原路径。旧式参数与 reasoning 不能混用。预设限 deepseek-official 和 reviewed。
+
+旧客户端缺少 dsh_prepare 时，监督端在对应看板安装目录执行 `node scripts/chat-preferences.mjs`。它只读取偏好并给出兼容参数，不发送请求。监督端在派发前合并当前对话要求，复用旧版 Root 模型、推理强度、子任务数量与预算字段。旧版无法分别设置子任务模型。多个 Host 同时出现在看板时，备用 Host 的 MCP 不会自动继承另一份安装的偏好。
 
 ## 如何看懂记录
 

@@ -49,8 +49,8 @@ const state = (events: DshEvent[], extra: Partial<TaskRuntimeState> = {}): TaskR
 const managers: GatewayManager[] = []
 afterEach(() => { for (const manager of managers) manager.stopClients() })
 
-function managerWith(api: FakeApi, runControl?: (command: RunControlCommand) => Promise<RunControlReceipt>): GatewayManager {
-  const manager = new GatewayManager({ hostUrls: ['http://fixture'], runJournal: false }, {
+function managerWith(api: FakeApi, runControl?: (command: RunControlCommand) => Promise<RunControlReceipt>, chatPreferencesFile?:string): GatewayManager {
+  const manager = new GatewayManager({ hostUrls: ['http://fixture'], runJournal: false, ...(chatPreferencesFile ? {chatPreferencesFile} : {}) }, {
     resolveWriterDomain: async () => '/fixture',
     createConnection: () => new HostConnection(
       'http://fixture', api.api, request => api.admitTask(request),

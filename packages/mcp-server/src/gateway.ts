@@ -1,5 +1,6 @@
+import { bindPreferences, chatPlan, preferencesFile, readPreferences } from './chat-preferences.js'
 import { observedRoute } from '../../dsh-supervisor-tools/token-usage.mjs'
-import { recommend, requestedPlan, resolvePlan, selection, type ReasoningInput } from './reasoning.js'
+import { recommend, resolvePlan, selection, type ReasoningInput } from './reasoning.js'
 import { resumeSummary } from '../../dsh-supervisor-tools/working-memory.mjs'
 import { readProject } from '../../dsh-supervisor-tools/project-memory.mjs'
 import { runMemory, memoryHistoryAddress, memoryReadAddress } from './shared-memory.js'
@@ -302,6 +303,7 @@ export interface GatewayConfig {
   shadowDecisionPolicy?: DecisionPolicy
   decisionPolicyCatalog?: DecisionPolicy[]
   runJournal?: RunJournal | false
+  chatPreferencesFile?: string
   defaultTaskTokenBudget?: number
   usageMonitor?: UsageMonitorClient | false
 }
@@ -429,6 +431,7 @@ export class GatewayManager {
     }
     return new GatewayManager({
       hostUrls: urls,
+      chatPreferencesFile:preferencesFile,
       hostToken,
       enforceTransportSecurity: true,
       ...env.DSH_HOST_LAUNCH === undefined ? {} : { launch: parseLaunchConfig(env.DSH_HOST_LAUNCH) as HostLaunchConfig },
@@ -642,10 +645,17 @@ export class GatewayManager {
     const snapshot = await connection.refreshSession(input.sessionId)
     if (!snapshot.cwd) throw new Error('task session has no authoritative cwd')
     const project = await readProject(snapshot.cwd, input.objective, input.sessionId)
-    const modelPlan = input.reasoning || input.maxDirectChildren !== undefined
-      ? resolvePlan(requestedPlan(input.reasoning ?? {},input.maxDirectChildren),
+    const saved = this.chatPreferences()
+    const modelPlan = saved || input.reasoning || input.maxDirectChildren !== undefined
+      ? resolvePlan(chatPlan(saved,input.reasoning,input.maxDirectChildren),
         unwrap(await connection.api.sessions.models({sessionId:input.sessionId as SessionId}))) : undefined
-    return { sessionId: input.sessionId, modelCallsUsed: 0, ...project, ...(modelPlan ? {modelPlan} : {}) }
+    return { sessionId: input.sessionId, modelCallsUsed: 0, ...project,
+      projectDigest:bindPreferences(project.projectDigest,saved),
+      ...(saved ? {chatPreferences:saved} : {}), ...(modelPlan ? {modelPlan} : {}) }
+  }
+
+  private chatPreferences() {
+    return this.config.chatPreferencesFile ? readPreferences(this.config.chatPreferencesFile).saved : null
   }
 
   async task(input: SessionAddress & {
@@ -715,9 +725,14 @@ export class GatewayManager {
     if ((input.reasoning || pinned) && legacyFlags) throw new Error('Do not mix a reasoning plan with legacy model flags')
     if (pinned && input.authority?.maxDirectChildren !== undefined && input.authority.maxDirectChildren !== pinned.maxChildren)
       throw new Error('A continuation must preserve the child cap')
-    const proposal = input.reasoning || automatic ? requestedPlan(input.reasoning ?? {},input.authority?.maxDirectChildren) : undefined
+    const replay = prior && prior.schemaVersion === 2 ? prior : undefined
+    const saved = !prior && !input.parentRunId && input.projectDigest ? this.chatPreferences() : null
+    const useSaved = !!saved && !legacyFlags && !configuredOther && input.supervisionMode !== 'delegated'
+    const proposal = !prior && (input.reasoning || automatic || useSaved)
+      ? chatPlan(saved,input.reasoning,input.authority?.maxDirectChildren) : undefined
     const childLimit = pinned?.maxChildren ?? proposal?.maxChildren
-    const detailed = !!proposal || structured || input.executionBrief?.reviewEverySteps !== undefined
+      ?? (replay?.modelPlan && !input.parentRunId ? input.authority?.maxDirectChildren ?? replay.modelPlan.maxChildren : undefined)
+    const detailed = !!proposal || (!!replay?.modelPlan && !input.parentRunId) || structured || input.executionBrief?.reviewEverySteps !== undefined
       || input.executionBrief?.workstreams.some(s => s.components !== undefined)
     let supervisionMode = resolveSupervisionMode(writerMode, input.supervisionMode ?? (detailed ? 'reviewed' : undefined))
     let terminalReviewContract = supervisionMode === 'reviewed' ? 'criteria-v1' as const : undefined
@@ -740,9 +755,8 @@ export class GatewayManager {
     if (recoveryCapsule !== undefined && recoveryCapsule.parentRunId !== input.parentRunId) {
       throw new Error(`recoveryCapsule parentRunId ${recoveryCapsule.parentRunId} does not match continuation parentRunId ${String(input.parentRunId)}`)
     }
-    const budget = input.tokenBudget ?? (this.config.defaultTaskTokenBudget === undefined
-      ? undefined
-      : { maxTokens: this.config.defaultTaskTokenBudget })
+    const defaultLimit = replay ? replay.budget?.maxTokens : saved?.maxTokens ?? this.config.defaultTaskTokenBudget
+    const budget = input.tokenBudget ?? (defaultLimit === undefined ? undefined : {maxTokens:defaultLimit})
     const instructions = normalizeTaskInstructions({
       writerMode,
       allowedScope: input.allowedScope,
@@ -830,8 +844,8 @@ export class GatewayManager {
     }
 
     const project = alreadyVisible ? undefined : await readProject(snapshot.cwd, input.objective, sessionId)
-    if (project && input.projectDigest !== undefined && input.projectDigest !== project.projectDigest) {
-      throw new Error('Project memory or objective changed after preparation. Call dsh_prepare again and reconcile before dispatch.')
+    if (project && input.projectDigest !== undefined && input.projectDigest !== bindPreferences(project.projectDigest,saved)) {
+      throw new Error('Project memory, objective or chat preferences changed after preparation. Call dsh_prepare again and reconcile before dispatch.')
     }
     // Retries and recovery preserve the winning route, even if discovery is unavailable.
     const modelPlan = alreadyVisible && prior && prior.schemaVersion === 2 ? prior.modelPlan : pinned ??
@@ -863,7 +877,7 @@ export class GatewayManager {
       ? runMemory(snapshot.events, { sessionId, runId: input.parentRunId }) : undefined
     const sharedContext = alreadyVisible
       ? previous?.schemaVersion === 2 ? previous.sharedContext : undefined
-      : { ...project, origin: input.parentRunId ? 'RECOVERY_CONTINUATION' : 'CODEX_TASK',
+      : { ...project, ...(input.projectDigest ? {projectDigest:input.projectDigest} : {}), origin: input.parentRunId ? 'RECOVERY_CONTINUATION' : 'CODEX_TASK',
           rationale: input.rationale,
           ...(parent && 'markdown' in parent && parent.revision ? { parentCheckpoint: parent.markdown } : {}) }
     const packet = taskPacketV2Schema.parse({

@@ -87,7 +87,7 @@ describe('local collaboration board', () => {
       expect((await fetch(url+'/secrets',{headers})).status).toBe(404)
       const policy = await (await fetch(new URL('/policy.json',url))).json()
       expect(Object.keys(policy.profiles)).toEqual(['economy','balanced','engineering','critical'])
-      expect(await (await fetch(new URL('/reasoning',url))).text()).toContain('本次派发参数')
+      expect(await (await fetch(new URL('/reasoning',url))).text()).toContain('聊天派发偏好')
       const example = await (await fetch(new URL('/x65',url))).text()
       expect(example).toContain('18 项验收')
       expect(example).toContain('WIND/2')
@@ -98,4 +98,31 @@ describe('local collaboration board', () => {
       expect(read).toHaveBeenCalledTimes(1)
     } finally { server.close() }
   })
+})
+
+it('persists only local preferences, rejects stale edits and has no task submission API',async()=>{
+  const {mkdtemp,rm}=await import('node:fs/promises')
+  const dir=await mkdtemp((await import('node:os')).tmpdir()+'/gate-board-')
+  const server=serve([],dir+'/settings.json').listen(0,'127.0.0.1')
+  await once(server,'listening')
+  try {
+    const origin='http://127.0.0.1:'+server.address().port
+    const url=origin+'/api/preferences'
+    const read=async()=> (await fetch(url,{headers:{'x-dsh-board':'1'}})).json()
+    const before=await read()
+    const update=(data:unknown,headers={})=>fetch(url,{method:'PUT',body:JSON.stringify(data),
+      headers:{origin,'content-type':'application/json','x-dsh-board':'1','if-match':before.revision,...headers}})
+    const draft={reasoning:{profile:'engineering'},maxDirectChildren:1,maxTokens:32000}
+    expect((await update(draft,{origin:'https://example.org'})).status).toBe(403)
+    expect((await update(draft,{'x-dsh-board':'0'})).status).toBe(403)
+    expect((await update({...draft,objective:'start work'})).status).toBe(400)
+    expect((await update({...draft,maxDirectChildren:5})).status).toBe(400)
+    expect((await update({...draft,maxTokens:-5})).status).toBe(400)
+    expect((await update({...draft,reasoning:{profile:'critical'}})).status).toBe(400)
+    expect((await update(draft)).status).toBe(200)
+    expect((await update(null)).status).toBe(409)
+    expect((await read()).saved).toEqual(draft)
+    expect((await update(null,{'if-match':(await read()).revision})).status).toBe(200)
+    expect(await read()).toEqual(before)
+  } finally { server.close();await rm(dir,{recursive:true,force:true}) }
 })

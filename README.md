@@ -111,6 +111,10 @@ Only the thin `@yidapan666/dsh-gate` installer is published to npm. It downloads
 
 ### Project memory and candidate checks
 
+Assign tasks in your ChatGPT conversation. The local board's **派发偏好**
+page saves defaults for new tasks. State one-off changes in chat. The board
+does not accept task submissions or grant execution permissions.
+
 Before planning a new task, call `dsh_prepare` with the session and objective.
 For a multi-step task, send back the same objective and `projectDigest`.
 Specify the final `executionBrief.deliverable`, then give each independent

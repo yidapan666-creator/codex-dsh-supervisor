@@ -1,3 +1,4 @@
+import { preferencesFile, readPreferences, savePreferences } from '../../packages/mcp-server/dist/chat-preferences.js'
 import http from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -75,7 +76,7 @@ const assets = new Map([['/', ['index.html','text/html']],['/board.css',['board.
 assets.set('/reasoning', ['reasoning.html','text/html'])
 assets.set('/reasoning.js', ['reasoning.js','text/javascript'])
 assets.set('/policy.json', ['../../packages/mcp-server/dist/reasoning-policy.json','application/json'])
-export function serve(sources) {
+export function serve(sources, file = preferencesFile) {
   return http.createServer(async (req, res) => {
     const host = '127.0.0.1:'+req.socket.localPort
     const origin = 'http://'+host
@@ -84,8 +85,33 @@ export function serve(sources) {
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('Cross-Origin-Resource-Policy','same-origin')
-    if (req.method !== 'GET' || req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) return res.writeHead(403).end()
+    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) return res.writeHead(403).end()
     try {
+      if (req.url === '/api/preferences' && req.headers['x-dsh-board'] === '1') {
+        res.setHeader('Content-Type','application/json; charset=utf-8')
+        if (req.method === 'GET') return res.end(JSON.stringify(readPreferences(file)))
+        // Only local preference changes. No endpoint accepts a prompt, workspace,
+        // Host credentials, permissions, commands or a run control operation.
+        if (req.method !== 'PUT' || req.headers.origin !== origin ||
+            req.headers['content-type'] !== 'application/json') return res.writeHead(403).end()
+        const chunks = []
+        let bytes = 0
+        for await (const chunk of req) {
+          bytes += chunk.length
+          if (bytes > 8192) return res.writeHead(413).end()
+          chunks.push(chunk)
+        }
+        let updated
+        try {
+          updated = savePreferences(file, req.headers['if-match'], JSON.parse(Buffer.concat(chunks).toString()))
+        } catch (e) {
+          if (e instanceof SyntaxError || e.name === 'ZodError' || !e.code) return res.writeHead(400).end()
+          throw e
+        }
+        if (!updated) return res.writeHead(409).end()
+        return res.end(JSON.stringify(updated))
+      }
+      if (req.method !== 'GET') return res.writeHead(403).end()
       if (req.url === '/api/runs' && req.headers['x-dsh-board'] === '1') {
         const data = await Promise.all(sources.map(read => read()))
         res.setHeader('Content-Type','application/json; charset=utf-8')
