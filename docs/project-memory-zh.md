@@ -24,59 +24,60 @@
 
 ## 需求变更何时进入工作会话
 
-核验日 2026-12-12
+核验日 2026-12-13
 
 复核日 2027-03-01
 
 结论 reviewed 任务用 dsh_steer 的 planUpdate 发送修订。下一次决策前比对 planGuidance.latest 的内容和 revision，收到 accepted 仍可能只在排队。
 
-依据 Host 在同一会话锁内检查运行身份、待处理修订和 baseRevision。只有该轮 user/message 进入事件流才增加版本。并发提交相同基线的两个修订时，测试只接受一个。普通 steer 不改版本。
+依据 Host 在同一会话锁内检查运行身份、待处理修订和 baseRevision。只有当前轮次消费了格式和版本匹配的修订才增加版本。压缩摘要及动态上下文携带的 user/message 即使引用了原文也不计入。并发提交相同基线的两个修订时，测试只接受一个。普通 steer 不改版本。
 
 验证 运行 `pnpm exec vitest run packages/dsh-supervisor-tools/tests/admission.spec.ts packages/mcp-server/tests/review-context.spec.ts`，核对并发拒绝、收件箱未消费和过期版本冲突。
 
 失效条件 修改事件格式、入队时机、消息消费方式或允许动态变更验收标准后重新复核。修订本身没有写权限。
 
-- 证据 packages/dsh-supervisor-tools/src/admission.ts f29c278236f256835519703834153cf2040ddec488b394f7e0b18e8190a18658
-- 证据 packages/dsh-supervisor-tools/run-control-protocol.mjs af4e885d4b2ca3a886bdd549fbfa5c1de986d0dcc1a4629ea5a04c8a452839f9
+- 证据 packages/dsh-supervisor-tools/src/admission.ts 9aa88b02268c6e5a2a6b3ea3f0a7ed15fc0709cdea8047ebf10c4ab799cec876
+- 证据 packages/dsh-supervisor-tools/run-control-protocol.mjs c684da9ce55d4a787ab4a0ee0551b94a4c8d8de816b19f61521ebf47947b88d3
 - 证据 packages/dsh-supervisor-tools/tests/admission.spec.ts b71caf00c1670c9e69c96a7f5f4ed613b0ac16dd2f45084ec4237fe654a1486e
 - 证据 packages/mcp-server/tests/review-context.spec.ts c3502d609660d932c7c1878bd27a16eafc27de90fdd68032859c8c44d43a4826
 
 ## MCP 交接时如何避免重复尝试
 
-核验日 2026-12-12
+核验日 2026-12-13
 
 复核日 2027-03-01
 
-结论 重连用 dsh_memory_read 取任务来源、规则和 Root 最新工作记录，再按当前 run 的 asOfSeq 读 dsh_review_context.workingHistory。按失败签名核对已做过的实验及反证。
+结论 重连先用 dsh_recover 取当前任务状态及最近一次 Root 报告的 resumeMemory，再用 dsh_memory_read 核对来源、规则和最新方向。审查模式按当前 asOfSeq 读 dsh_review_context.workingHistory。按失败签名核对已做过的实验及反证。
 
 依据 supervisor_report_failure 的输入和成功回执必须匹配，未返回、跨轮或签名错误的调用不进入历史。negativeEvidence 保留在后续里程碑之后。两者都来自工作模型，失败次数本身无法排除一个原因。
 
-验证 运行 `pnpm exec vitest run packages/mcp-server/tests/review-context.spec.ts packages/mcp-server/tests/shared-memory.spec.ts`。512 字节用例省略较长中文条目并保留短条目，默认 4096 字节能取回两条。omitted 大于零时扩大到 8192 或查对应原始事件。
+验证 运行 `pnpm exec vitest run packages/mcp-server/tests/review-context.spec.ts packages/mcp-server/tests/shared-memory.spec.ts packages/dsh-supervisor-tools/tests/memory-recovery.spec.ts`。512 字节用例省略较长中文条目并保留短条目，默认 4096 字节能取回两条。omitted 大于零时扩大到 8192 或查对应原始事件。
 
 失效条件 更改工具回执、压缩策略或预算算法后重测。historyBytes 仅约束 entries 数组，不限制整份交接报告。
 
 - 证据 packages/mcp-server/src/review-context.ts b839efa521bd8f01b9d5c4fd2552d55ffff63051db7d9655bbc60615835a88e2
-- 证据 packages/mcp-server/src/fold.ts b88f42e9d6e1513234ff0f96e2da950e262dd082e224eac85d51be2d790c3e6e
+- 证据 packages/mcp-server/src/fold.ts bddea5da06fbbbfe9bdaa6ae919866441c7f3b2204a70a3a940bf1ac58720e99
 - 证据 packages/mcp-server/tests/review-context.spec.ts c3502d609660d932c7c1878bd27a16eafc27de90fdd68032859c8c44d43a4826
 - 证据 packages/mcp-server/src/shared-memory.ts 79dba180ad719cc6d887548c15107da27f429d9818dd60498d76e9a42447c2be
 - 证据 packages/mcp-server/tests/shared-memory.spec.ts 110cd33c28ffe2086bc60fde78adb033e9ba48e1081c0ac83a3d8ef1ec1a4eca
+- 证据 packages/dsh-supervisor-tools/tests/memory-recovery.spec.ts a9ea77d25a3a4bea7e9fb95afc8c96c73326178d82530ad2b024de9900f738da
 
 ## 动态检查何时需要监督模型介入
 
-核验日 2026-12-12
+核验日 2026-12-13
 
 复核日 2027-03-01
 
 结论 检查 planCheck 的 reportedRegression、reportedChange 和 stepCheckpointSeq。一个已满足的条件退回 unknown 或 unmet 时，应先核对原始 doneWhen 和新证据。
 
-依据 同一条件由工作流 ID 和 doneWhenIndex 确定。连续 12 个已结束步骤没有相关状态变化即可触发检查。改写里程碑文案或更新无关工作流不会自动推迟检查。触发条件不证明偏航。
+依据 同一条件由工作流 ID 和 doneWhenIndex 确定。连续 12 个已结束步骤没有相关状态变化即可触发检查。压缩摘要、自动恢复的上下文、改写里程碑文案或更新无关工作流都不会自动推迟检查。触发条件不证明偏航。
 
 验证 运行 `pnpm exec vitest run packages/mcp-server/tests/plan-check.spec.ts`，复核续期和 MCP 重连后能重建条件回退，且不重复发送任务。
 
 失效条件 改动步数间隔、事件边界、条件标识或监督决策优先级后，重新核验正常长任务的误报场景。
 
-- 证据 packages/mcp-server/src/plan-check.ts 24f213a3095e6b8694fc440fc7aedd6667ad9b19fcc5f5bd60844cbdc025f957
-- 证据 packages/mcp-server/tests/plan-check.spec.ts 6efd5a1a449b0d354baaafc84b33f145b20879a7f364bf78e059595a57c7f17f
+- 证据 packages/mcp-server/src/plan-check.ts 2d96edf17ab3e0ea331935c7aca320242951eb5a5c9058b63f33bbe98deb9078
+- 证据 packages/mcp-server/tests/plan-check.spec.ts 2c21866334b6a477023535c7122ef22e1e00b2b4d6853fc4f38bb0ea15f618af
 
 ## macOS 上 Host 握手成功后退出
 

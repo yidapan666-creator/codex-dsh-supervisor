@@ -1,3 +1,4 @@
+import { generatedContext } from '../../dsh-supervisor-tools/run-control-protocol.mjs'
 import { evaluateDecision, type DecisionPolicy } from '@dsh-gate/decision-policy'
 import type { Observation, PlanCheck, TaskPacketV2, TaskRuntimeState } from './contracts.js'
 import type { ExecutionState } from './execution-control.js'
@@ -18,7 +19,7 @@ export function projectPlanCheck(
   const turn = events.findLast(e => e.type === 'turn/start' || e.type === 'turn/end')
   if (turn?.type !== 'turn/start') return undefined
   const target = authority.lastRenewal
-  const sinceSeq = Math.max(turn.seq, target?.asOfSeq ?? -1, events.findLast(e => e.type === 'user/message')?.seq ?? -1)
+  const sinceSeq = Math.max(turn.seq, target?.asOfSeq ?? -1, events.findLast(e => e.type === 'user/message' && !generatedContext(e))?.seq ?? -1)
   const streams = packet.executionBrief.workstreams
   const criterion = (id: string, index: number) => streams.find(w => w.id === id)?.doneWhen[index]
   const doneWhen = target && criterion(target.workstreamId, target.doneWhenIndex)

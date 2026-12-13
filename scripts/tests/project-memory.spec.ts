@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { checkMemory, searchMemory } from '../project-memory.mjs'
 
 const markdown = await readFile(new URL('../../docs/project-memory-zh.md', import.meta.url), 'utf8')
-const today = '2026-12-12'
+// Read the repository snapshot at its latest review, independent of wall time.
+const today = [...markdown.matchAll(/^核验日 (\d{4}-\d{2}-\d{2})$/gm)].map(m => m[1]!).sort().at(-1)!
 const section = '## ' + markdown.split(/^## /m)[1]
 
 describe('project memory evidence controls', () => {

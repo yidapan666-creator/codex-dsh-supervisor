@@ -1,3 +1,4 @@
+import { generatedContext } from '../../dsh-supervisor-tools/run-control-protocol.mjs'
 import { bashVerification } from '../../dsh-supervisor-tools/verification.mjs'
 import { usageSample, meteredCompactions } from '../../dsh-supervisor-tools/token-usage.mjs'
 import { terminalHandoffBoundaryError } from '../../dsh-supervisor-tools/terminal-boundary.mjs'
@@ -114,7 +115,7 @@ function eventText(event: DshEvent): string {
 }
 
 function taskPacketTexts(event: DshEvent): string[] {
-  if (event.type === 'user/message') return [eventText(event)]
+  if (event.type === 'user/message') return generatedContext(event) ? [] : [eventText(event)]
   if (event.type !== 'agent/inbox/spliced') return []
   const inserted = (event.data as { inserted?: unknown }).inserted
   if (!Array.isArray(inserted)) return []
@@ -1024,7 +1025,7 @@ export function supervisorDecisionHistory(
       category, impact: request?.impact ?? 'medium', blocking: request?.blocking ?? progress.needsSupervisor,
       request: request?.request ?? progress.nextAction,
       timing: outcome.timing, audience: outcome.audience, action: outcome.action, reasonCode: outcome.reasonCode,
-      handled: state.events.some(event => event.type === 'user/message' && event.seq > seq),
+      handled: state.events.some(event => event.type === 'user/message' && !generatedContext(event) && event.seq > seq),
       ...comparison.shadow === undefined ? {} : { shadow: {
         policyVersion: comparison.shadow.policyVersion,
         timing: comparison.shadow.timing,
@@ -1315,7 +1316,7 @@ function deriveObservationRaw(state: TaskRuntimeState, decisionPolicy: DecisionP
   const records = packet === undefined ? [] : acceptedSupervisorProgressRecords(state.events, packet)
   const progressRecord = records.at(-1)
   const guidanceSeq = state.events.reduce((seq, event) =>
-    event.type === 'user/message' ? Math.max(seq, event.seq) : seq, -1)
+    event.type === 'user/message' && !generatedContext(event) ? Math.max(seq, event.seq) : seq, -1)
   const pendingRisks = commonBase.supervision?.mode === 'reviewed'
     ? records.filter(record => record.seq > guidanceSeq
       && (record.progress.riskLevel === 'high' || record.progress.riskLevel === 'critical'))

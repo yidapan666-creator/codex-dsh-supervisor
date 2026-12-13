@@ -116,6 +116,22 @@ describe('same-run plan checks', () => {
     } finally { await h.close() }
   })
 
+  it('does not restart review cadence on generated context or a compaction summary', async () => {
+    const { h, grant, wait, steps } = await fixture()
+    try {
+      await grant()
+      steps(REVIEW_STEP_INTERVAL - 1)
+      for (const plugin of ['compact', '@deepseek-ai/dsh-system-prompt']) {
+        const events = h.root().events
+        events.push(event('user/message', events.at(-1)!.seq + 1, {
+          source: { kind: 'plugin', plugin }, content: [{ type: 'text', text: 'Historical checkpoint' }],
+        }))
+      }
+      steps(1)
+      expect((await wait()).decision?.reasonCode).toBe('PLAN_EVIDENCE_DUE')
+    } finally { await h.close() }
+  })
+
   it('leaves closed authority, high risk, delegated and terminal outcomes in charge', async () => {
     const { h, api, manager, grant, wait } = await fixture()
     try {

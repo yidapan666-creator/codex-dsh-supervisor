@@ -448,6 +448,12 @@ export const observationSchema = z.object({
     reason: z.string().max(256),
     parentRunId: z.string().uuid().optional(),
   }).strict().optional(),
+  resumeMemory: z.object({
+    source: z.literal('WORKER_REPORTED'), revision: z.number().int().positive(),
+    seq: z.number().int().nonnegative(), conflicts: z.number().int().nonnegative(),
+    status: z.string().max(384), evidence: z.string().max(384), verification: z.string().max(384),
+    unknowns: z.string().max(384), nextStep: z.string().max(384),
+  }).strict().optional(),
   recoveryCapsule: recoveryCapsuleSchema.optional(),
   projectActivity: projectActivitySchema.optional(),
   progress: progressHeartbeatSchema.optional(),

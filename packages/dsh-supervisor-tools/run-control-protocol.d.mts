@@ -11,3 +11,4 @@ export function pendingGuidance(message: { content?: unknown }): boolean
 export function projectGuidance(events: readonly { type: string; seq?: number; data: unknown }[], runId: string, boundary: number): {
   revision: number; conflicts: number; latest?: { seq: number; message: string; nextStep: string }
 }
+export function generatedContext(event: { type: string; data: unknown }): boolean

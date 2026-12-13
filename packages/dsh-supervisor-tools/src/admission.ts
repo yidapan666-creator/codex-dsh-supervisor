@@ -13,7 +13,7 @@ import {
   type RecoveryTaskPacket,
 } from './recovery.js'
 import type { GitBaselineStore } from './git-baseline.js'
-import { guidanceText, pendingGuidance, projectGuidance, parseRunControl, type RunControlCommand, type RunControlReceipt } from '../run-control-protocol.mjs'
+import { generatedContext, guidanceText, pendingGuidance, projectGuidance, parseRunControl, type RunControlCommand, type RunControlReceipt } from '../run-control-protocol.mjs'
 import { authorizeSupervisorRequest } from './host-auth.js'
 
 export const TASK_ADMISSION_PATH = '/api/dsh-gate.admit'
@@ -319,6 +319,7 @@ function acceptedTerminalHandoff(
 }
 
 function eventMessages(event: AdmissionEvent): AdmissionMessage[] {
+  if (generatedContext(event)) return []
   if (event.type === 'user/message') {
     const data = event.data as AdmissionMessage & { message?: AdmissionMessage }
     return [data.message ?? data]

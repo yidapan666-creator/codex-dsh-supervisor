@@ -64,3 +64,16 @@ export function renderMemory(runId, entry) {
   for (const key of fields) lines.push('', '## ' + key, '', '    ' + entry[key])
   return lines.join('\n')
 }
+
+// Deliberately exclude raw prompts, grants, recovery capsules and the completion
+// credential. Failure evidence and older revisions remain available on demand.
+export function resumeSummary(events, sessionId, runId, boundary) {
+  const { revision, conflicts, entries } = projectMemory(events, sessionId, runId, boundary)
+  const latest = entries.at(-1)
+  if (!latest) return undefined
+  return {
+    source: 'WORKER_REPORTED', revision, conflicts, seq: latest.seq,
+    status: latest.status, evidence: latest.evidence, verification: latest.verification,
+    unknowns: latest.unknowns, nextStep: latest.nextStep,
+  }
+}

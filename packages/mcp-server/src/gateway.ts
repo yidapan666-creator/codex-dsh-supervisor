@@ -1,3 +1,4 @@
+import { resumeSummary } from '../../dsh-supervisor-tools/working-memory.mjs'
 import { readProject } from '../../dsh-supervisor-tools/project-memory.mjs'
 import { runMemory, memoryHistoryAddress } from './shared-memory.js'
 import { type ExecutionControlInput, type ExecutionState } from './execution-control.js'
@@ -1400,6 +1401,16 @@ export class GatewayManager {
             reason: 'MCP_OR_CODEX_CLIENT_RECONNECTED',
           },
         }
+    // Never mix a new tool result arriving during Host validation with an
+    // earlier observation, or return another run's memory on stale addresses.
+    const frozen = snapshot.events.filter(event => event.seq <= recovered.asOfSeq)
+    const boundary = taskBoundarySeq(frozen)
+    const packet = parseTaskPacket(frozen)
+    if (boundary !== undefined && packet?.schemaVersion === 2 && packet.runId === input.runId
+      && packet.sessionId === sessionId && recovered.failure?.kind !== 'PROTOCOL_ERROR') {
+      const memory = resumeSummary(frozen, sessionId, input.runId, boundary)
+      if (memory) recovered.resumeMemory = memory
+    }
     return this.withRunJournal(recovered, snapshot, connection)
   }
 

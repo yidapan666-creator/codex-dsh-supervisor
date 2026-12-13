@@ -5,3 +5,7 @@ export function projectMemory(events: readonly { type: string; seq: number; data
   revision: number; conflicts: number; entries: Entry[]
 }
 export function renderMemory(runId: string, entry?: Entry): string
+export type ResumeSummary = Pick<Entry, 'revision' | 'seq' | 'status' | 'evidence' | 'verification' | 'unknowns' | 'nextStep'> & {
+  source: 'WORKER_REPORTED'; conflicts: number
+}
+export function resumeSummary(events: readonly { type: string; seq: number; data: unknown }[], sessionId: string, runId: string, boundary: number): ResumeSummary | undefined

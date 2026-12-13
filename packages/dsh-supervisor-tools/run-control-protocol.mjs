@@ -43,7 +43,7 @@ export function projectGuidance(events, runId, boundary) {
   let conflicts = 0
   let latest
   for (const event of events) {
-    if (event.type !== 'user/message' || !Number.isSafeInteger(event.seq) || event.seq <= boundary) continue
+    if (event.type !== 'user/message' || generatedContext(event) || !Number.isSafeInteger(event.seq) || event.seq <= boundary) continue
     const content = event.data?.content ?? event.data?.message?.content
     if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text') continue
     const text = content[0].text
@@ -60,4 +60,13 @@ export function projectGuidance(events, runId, boundary) {
     } catch { /* Malformed text cannot update shared state. */ }
   }
   return { revision, conflicts, ...(latest ? { latest } : {}) }
+}
+
+// Both DSH compaction and the dynamic runtime context use user/message as
+// their carrier. A quoted task packet or steer in either is never user input.
+export function generatedContext(event) {
+  if (event?.type !== 'user/message') return false
+  const source = event.data?.source ?? event.data?.message?.source
+  return source?.kind === 'plugin' &&
+    (source.plugin === 'compact' || source.plugin === '@deepseek-ai/dsh-system-prompt')
 }

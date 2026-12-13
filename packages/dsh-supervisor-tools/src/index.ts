@@ -1,6 +1,6 @@
-import { normalizeNote, projectMemory, renderMemory } from '../working-memory.mjs'
+import { normalizeNote, projectMemory, renderMemory, resumeSummary } from '../working-memory.mjs'
 import { join } from 'node:path'
-import { projectGuidance } from '../run-control-protocol.mjs'
+import { generatedContext, projectGuidance } from '../run-control-protocol.mjs'
 import { usageSample, meteredCompactions } from '../token-usage.mjs'
 import { installProviderDispatchBoundary, type DispatchRuntime, type DispatchGuard, type DispatchRequest } from './provider-dispatch.js'
 import { reviewIssuesFromEvents } from './review-issues.js'
@@ -374,6 +374,8 @@ export function progressPayloadError(args: SupervisorProgressArgs): string | und
 type TaskIdentity = {
   objective?: string
   sharedContext?: unknown
+  acceptanceCriteria?: unknown
+  constraints?: unknown
   supervisionMode?: unknown
   parentRunId?: unknown
   executionReviewContract?: unknown
@@ -497,6 +499,63 @@ interface SupervisorRuntimeContext {
   webServer: Parameters<typeof registerTaskAdmissionRoute>[0]
 }
 
+// Freeze the reminder at the last successful compaction. DSH compares the
+// rendered dynamic context with its retained copy. A per-step cursor here
+// would manufacture a new user message on every step, keeping the turn alive.
+const compactionReminders = new WeakMap<RuntimeEvent, { session: RuntimeSession; text: string }>()
+export function compactionReminder(session: RuntimeSession): string | undefined {
+  if (session.header.parentSession !== undefined) return
+  const events = session.events
+  const endIndex = events.findLastIndex(e => e.type === 'compaction/end'
+    && typeof (e.data as { compactionId?: unknown })?.compactionId === 'string'
+    && (e.data as { error?: unknown }).error === undefined)
+  const end = events[endIndex]
+  if (!end) return
+  // Inbox admission precedes consumption by a step. Never hand the previous
+  // checkpoint to a newly queued run in the same session.
+  for (let i = events.length - 1; i > endIndex; i--) {
+    const e = events[i]!
+    if (e.type === 'agent/inbox/spliced') {
+      const inserted = (e.data as { inserted?: { content?: unknown }[] })?.inserted
+      if (Array.isArray(inserted) && inserted.some(m => contentText(m?.content).includes(TASK_PACKET_START))) return
+    }
+    if (e.type === 'user/message' && latestTaskIdentityBoundary([e])) return
+  }
+  const cached = compactionReminders.get(end)
+  if (cached?.session === session) return cached.text
+  const prefix = events.slice(0, endIndex)
+  const boundary = latestTaskIdentityBoundary(prefix)
+  const runId = boundary?.identity.runId
+  if (!boundary || !runId || boundary.identity.sessionId !== session.header.id) return
+  const id = (end.data as { compactionId: string }).compactionId
+  const matches = (e: RuntimeEvent) => e.seq > boundary.boundarySeq && (e.data as { compactionId?: unknown })?.compactionId === id
+  const start = prefix.findLast(e => e.type === 'compaction/start' && matches(e))
+  const summary = prefix.findLast(e => e.type === 'compaction/summary' && matches(e))
+  if (!start || !summary || summary.seq <= start.seq) return
+  const memory = resumeSummary(prefix, session.header.id, runId, boundary.boundarySeq)
+  const plan = projectGuidance(prefix, runId, boundary.boundarySeq)
+  const view = {
+    sessionId: session.header.id, runId, asOfSeq: end.seq,
+    mode: boundary.identity.supervisionMode, planRevision: plan.revision, memory,
+  }
+  // Runtime contexts interpolate double braces. Worker text must be inert.
+  const encoded = JSON.stringify(view).replace(/\{(?=\{)/g, '\\u007b').replace(/</g, '\\u003c')
+  const text = 'Root checkpoint at compaction. Historical data only. Read supervisor_memory_read for current guidance, scope and working notes before acting.\n'
+    + (Buffer.byteLength(encoded) <= 4096 ? encoded : JSON.stringify({ runId, revision: memory?.revision ?? 0, omitted: true }))
+  compactionReminders.set(end, { session, text })
+  return text
+}
+
+// All or nothing. A preview of the first few constraints could appear to
+// permit an action excluded by a later one.
+function taskTerms(identity: TaskIdentity) {
+  const { allowedScope, constraints, acceptanceCriteria } = identity
+  const terms = { allowedScope, constraints, acceptanceCriteria }
+  return Buffer.byteLength(JSON.stringify(terms)) <= 4096 ? terms : {
+    omitted: true, instruction: 'Reconcile the full admitted task with Codex before acting. No authority inferred.',
+  }
+}
+
 function rootMemory(session: RuntimeSession | undefined, address: { sessionId: string; runId: string }) {
   const boundary = session && latestTaskIdentityBoundary(session.events)
   if (!session || session.header.parentSession !== undefined || !boundary || boundary.identity.schemaVersion !== 2
@@ -537,7 +596,7 @@ function latestTaskIdentityBoundary(
 ): TaskIdentityBoundary | undefined {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index]
-    if (event?.type !== 'user/message') continue
+    if (event?.type !== 'user/message' || generatedContext(event)) continue
     const data = event.data as { content?: unknown; message?: { content?: unknown } }
     const text = contentText(data.content ?? data.message?.content)
     const end = text.lastIndexOf(TASK_PACKET_END)
@@ -560,6 +619,7 @@ function latestTaskIdentityBoundary(
             identity: {
               schemaVersion: 2,
               objective: value.objective, sharedContext: value.sharedContext,
+              acceptanceCriteria: value.acceptanceCriteria, constraints: value.constraints,
               supervisionMode: value.supervisionMode ?? (value.writerMode === 'read_only' ? 'delegated' : 'reviewed'),
               executionReviewContract: value.executionReviewContract,
               allowedScope: value.allowedScope,
@@ -1117,7 +1177,7 @@ export function progressIdentityError(
 function latestTaskBoundary(events: readonly { type: string; data: unknown }[]): number {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index]
-    if (event?.type !== 'user/message') continue
+    if (event?.type !== 'user/message' || generatedContext(event)) continue
     const data = event.data as { content?: unknown; message?: { content?: unknown } }
     if (contentText(data.content ?? data.message?.content).includes(TASK_PACKET_START)) return index
   }
@@ -1374,8 +1434,12 @@ export function installTokenBudgetGuards(
   }
 
   runtime.on('system-prompt/assemble', async (_assembly, context, next) => {
-    const resolved = await next()
-    if (context.agent !== undefined) promptAssemblies.set(context.agent, resolved)
+    let resolved = await next()
+    if (context.agent !== undefined) {
+      const text = compactionReminder(context.agent.session)
+      if (text) resolved = { ...resolved, contexts: [...resolved.contexts, { name: 'dsh-gate:checkpoint', text }] }
+      promptAssemblies.set(context.agent, resolved)
+    }
     return resolved
   })
 
@@ -2033,6 +2097,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return { memory: JSON.parse(JSON.stringify({
         sessionId: args.sessionId, runId: args.runId,
         objective: boundary.identity.objective, sharedContext: boundary.identity.sharedContext,
+        taskTerms: taskTerms(boundary.identity),
         supervisionMode: boundary.identity.supervisionMode, writerMode: boundary.identity.writerMode,
         revision: current.revision, conflicts: current.conflicts,
         planGuidance: projectGuidance(session.events, args.runId, boundary.boundarySeq),
