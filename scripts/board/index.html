@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>协作时间线 · DSH Gate</title>
+<link rel="stylesheet" href="/board.css">
+<script defer src="/board.js"></script>
+</head>
+<body>
+<header><div class="wrap bar"><strong><i>G</i>DSH Gate</strong>
+<nav><button id="timeline" aria-pressed="true">协作时间线</button><button id="cost" aria-pressed="false">额度与验收</button></nav>
+<div class="sync"><span id="live" role="status">连接中</span><button id="pause">暂停刷新</button></div>
+</div></header>
+<main class="wrap">
+<div id="alert" hidden></div>
+<section id="work">
+<aside class="panel">
+<div class="top"><b>任务 <span id="count"></span></b><button id="demo">示例回放</button></div>
+<input id="search" type="search" placeholder="搜索任务目标" aria-label="搜索任务目标">
+<div id="list"></div>
+</aside>
+<article class="panel">
+<div id="summary">正在读取本机任务…</div>
+<div id="feed"></div>
+</article>
+</section>
+<section id="compare" hidden>
+<h1>严格审核，还能省多少 GPT 额度？</h1>
+<p>按同一批任务、同一种 GPT 计量单位填写，包含失败尝试。DSH 用量和费用单独计算。当前无法从 Gate 自动读取 GPT 额度。</p>
+<div class="tools"><button id="sample">填入假设示例</button><button id="clear">清空</button><span id="kind">手动录入 · 仅本页可见</span></div>
+<div class="grid">
+<div class="panel box"><h2>同批任务总消耗</h2>
+<label>GPT 独立完成 A<input id="solo" type="number" min="0" step="any"></label>
+<h3>Codex + DSH 严格审核 B</h3>
+<label>按阶段填写 B<input id="split" type="checkbox"></label>
+<label id="whole">B 组总消耗<input id="overall" type="number" min="0" step="any"></label>
+<div id="parts" hidden>
+<label>下发与规划<input id="plan" type="number" min="0" step="any"></label>
+<label>全部过程审查与上下文重读<input id="review" type="number" min="0" step="any"></label>
+<label>最终独立验证<input id="final" type="number" min="0" step="any"></label>
+<label>返工与其他消耗<input id="redo" type="number" min="0" step="any"></label>
+</div>
+<h3>独立盲测 · 相同验收标准</h3>
+<label>每组任务数<input id="n" type="number" min="1"></label>
+<label>A 通过数<input id="a" type="number" min="0"></label>
+<label>B 通过数<input id="b" type="number" min="0"></label>
+</div>
+<div class="panel box">
+<h2>对照结果</h2>
+<div id="out" aria-live="polite"></div>
+<h3>怎么做一次公平对照</h3>
+<p>从同一提交开两个干净工作区。保持 GPT 型号、推理档位、需求、截止时间和可用工具一致。随机交换两组的执行顺序，隔离其他会话的用量。</p>
+<p>提前冻结隐藏测试、回归要求和人工验收条件。匿名验收两份成果，超时和未完成都算失败。按任务类型分组，同时记录双方通过、仅 A 通过、仅 B 通过和双方失败。</p>
+<p>每个通过任务的 GPT 成本 = 全组 GPT 消耗 ÷ 通过数。若只有粗粒度额度百分比，按批次记录并避开重置，不推断单条消息成本。</p>
+</div>
+</div>
+</section>
+<footer>DSH Gate　/　本机只读　·　每个会话的最新 Root 任务　·　不展示内部推理和工具日志</footer>
+</main>
+</body></html>
