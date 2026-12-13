@@ -473,6 +473,9 @@ export class HostConnection {
   private readonly hostErrors = new Map<string, string>()
   private readonly approvals = new Map<string, PendingApproval>()
   private readonly questions = new Map<string, PendingQuestion>()
+  // Resolution keys must not be compared against the truncated supervisor view.
+  private readonly resolutionKeys = new WeakMap<PendingApproval | PendingQuestion, string>()
+  private readonly responding = new Set<string>()
   private readonly metadata = new Map<string, CachedSessionMetadata>()
 
   constructor(
@@ -495,6 +498,10 @@ export class HostConnection {
         if (state === 'reconnecting') {
           this.description = undefined
           this.gateDescription = undefined
+          // The new mux replays only live requests. Resolved frames may have
+          // been missed during sleep or while this client was disconnected.
+          this.approvals.clear()
+          this.questions.clear()
         }
         this.publishAll()
       },
@@ -550,20 +557,26 @@ export class HostConnection {
         || frame.toolName.length > APPROVAL_TOOL_NAME_LIMIT
         || (frame.callId?.length ?? 0) > INTERACTION_ID_LIMIT
         || (frame.reason?.length ?? 0) > APPROVAL_REASON_LIMIT
-      this.approvals.set(frame.sessionId, {
+      const approval: PendingApproval = {
         rpcId: bounded(envelope.rpcId, INTERACTION_ID_LIMIT),
         approvalId: bounded(frame.approvalId, INTERACTION_ID_LIMIT),
         toolName: bounded(frame.toolName, APPROVAL_TOOL_NAME_LIMIT),
         ...frame.callId === undefined ? {} : { callId: bounded(frame.callId, INTERACTION_ID_LIMIT) },
         ...frame.reason === undefined ? {} : { reason: bounded(frame.reason, APPROVAL_REASON_LIMIT) },
         ...answerInWeb ? { truncated: true as const, answerInWeb: true as const } : {},
-      })
+      }
+      this.resolutionKeys.set(approval, frame.approvalId)
+      this.approvals.set(frame.sessionId, approval)
     } else if (frame.type === 'approval/resolved') {
-      this.approvals.delete(frame.sessionId)
+      const item = this.approvals.get(frame.sessionId)
+      if (item && this.resolutionKeys.get(item) === frame.approvalId) this.approvals.delete(frame.sessionId)
     } else if (frame.type === 'question/requested') {
-      this.questions.set(frame.sessionId, boundedPendingQuestion(envelope.rpcId, frame.questions))
+      const question = boundedPendingQuestion(envelope.rpcId, frame.questions)
+      this.resolutionKeys.set(question, envelope.rpcId)
+      this.questions.set(frame.sessionId, question)
     } else if (frame.type === 'question/resolved') {
-      this.questions.delete(frame.sessionId)
+      const item = this.questions.get(frame.sessionId)
+      if (item && this.resolutionKeys.get(item) === frame.questionRpcId) this.questions.delete(frame.sessionId)
     }
     if ('sessionId' in frame) this.publishSession(frame.sessionId)
     else this.publishAll()
@@ -753,6 +766,27 @@ export class HostConnection {
     })
   }
 
+  private async respondOnce<T extends PendingApproval | PendingQuestion>(
+    kind: 'approval' | 'question', sessionId: string, entries: Map<string, T>, pending: T,
+    send: () => ReturnType<IApiClient['respond']>,
+  ): Promise<void> {
+    const key = JSON.stringify([kind, sessionId, pending.rpcId])
+    if (this.responding.has(key)) throw new Error(`${kind} response already in flight`)
+    this.responding.add(key)
+    try {
+      const receipt = await send()
+      // A receipt can arrive after a replacement request or reconnect. Never
+      // retire that replacement, or retry a lost response automatically.
+      if ((receipt.accepted || receipt.reason === 'not-pending') && entries.get(sessionId) === pending) {
+        entries.delete(sessionId)
+        this.publishSession(sessionId)
+      }
+      if (!receipt.accepted) throw new Error(`${kind} response rejected: ${receipt.reason}`)
+    } finally {
+      this.responding.delete(key)
+    }
+  }
+
   async answerApproval(sessionId: string, rpcId: string, outcome: 'allowed-once' | 'rejected'): Promise<void> {
     const pending = this.approvals.get(sessionId)
     if (pending === undefined) throw new Error(`no pending approval for ${sessionId}`)
@@ -760,11 +794,10 @@ export class HostConnection {
     if (pending.answerInWeb === true) {
       throw new Error('pending approval exceeded the bounded supervisor envelope; answer it in DSH Web')
     }
-    const receipt = await this.api.respond({
+    await this.respondOnce('approval', sessionId, this.approvals, pending, () => this.api.respond({
       type: 'client-response', rpcId: pending.rpcId as never,
       result: { ok: true, value: { sessionId, approvalId: pending.approvalId, outcome } },
-    })
-    if (!receipt.accepted) throw new Error(`approval response rejected: ${receipt.reason}`)
+    }))
   }
 
   async answerQuestion(sessionId: string, rpcId: string, answers: { id: string; selected: string[]; custom?: string | undefined }[]): Promise<void> {
@@ -774,11 +807,10 @@ export class HostConnection {
     if (pending.answerInWeb === true) {
       throw new Error('pending question exceeded the bounded supervisor envelope; answer it in DSH Web')
     }
-    const receipt = await this.api.respond({
+    await this.respondOnce('question', sessionId, this.questions, pending, () => this.api.respond({
       type: 'client-response', rpcId: pending.rpcId as never,
       result: { ok: true, value: { sessionId, answer: { answers } } },
-    })
-    if (!receipt.accepted) throw new Error(`question response rejected: ${receipt.reason}`)
+    }))
   }
 }
 

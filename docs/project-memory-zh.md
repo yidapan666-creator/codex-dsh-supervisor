@@ -6,7 +6,7 @@
 
 ## DSH 0.3 会话恢复与升级边界
 
-核验日 2026-12-12
+核验日 2026-12-13
 
 复核日 2027-01-12
 
@@ -19,7 +19,7 @@
 失效条件 更换候选版本、引入新的连接适配器或更改会话持久化后重做恢复、乱序、重放与权限测试。
 
 - 证据 scripts/probe-dsh03.mjs 585b3f1fa5eef72ee33e35d023ab538f837694ac6ee760186bc13ad8f3c43d00
-- 证据 packages/mcp-server/src/host.ts e1ee0a35fd410dff753114ecd02c21a0cf3837a9eeb55ebf043f2997ea24238d
+- 证据 packages/mcp-server/src/host.ts be3b0458566608a0b21eebfd71a22ce9091fddb331f5976f511dc2e667ac950f
 - 证据 docs/dsh-03-validation-zh.md 029bee26f8280a2de234dc533b78be59eb67882d75b4ec96158d7b4e2fb8bb0b
 
 ## 需求变更何时进入工作会话
@@ -174,6 +174,27 @@
 - 证据 packages/mcp-server/src/chat-preferences.ts 7fb965174e962f6a1af0f3f31a0ee6332fdc1246cc3493970f312c8a7d4cf01e
 - 证据 packages/mcp-server/tests/chat-preferences.spec.ts 9e3a971caef18ce40374e17175bbfda8b4d1dea11e92be87b9d4af75bf340f50
 - 证据 scripts/chat-preferences.mjs 0a5fb235c931ecf137bbd116a85d02fc9775ea189aa1eecb23d15fd33e730fe8
-- 证据 scripts/board/server.mjs 029c9b8ff24457dcb44a887a445d08ae027c7986ed393bfebb4a28401ba5b292
+- 证据 scripts/board/server.mjs 2cf3f0a7f32d8f7321ca8cc8954a9592f5f5652e6f76b025a43bf3e5e20d2744
 - 证据 scripts/board/reasoning.js 69ea34cdd6322bd5c492a1e24d66d98cb5f9d02b786571c0277002b680739311
 - 证据 scripts/tests/supervision-board.spec.ts 32d1dcefe8f324e37b85f71d58c976b2e053d64b0b03b991b4f69af308664853
+
+## Work 断线与过期审批如何接手
+
+核验日 2026-12-13
+
+复核日 2027-03-01
+
+结论 已配置 Work 入口时，先用 node scripts/work.mjs status 看服务标识和任务编号。只使用原 sessionId 和 runId 执行 recover。空服务不能证明旧任务未执行。ChatGPT 桌面审批由客户端处理，不能用 Gate 的审批接口代替。
+
+依据 断线清除内存中的请求，Host 重推仍有效的审批和问题。过期回执与迟到的结束事件只能清除对应请求。独立客户端实测能从同一个空会话读回项目上下文，未执行模型任务。
+
+验证 运行 node scripts/work.mjs status 和 pnpm exec vitest run packages/mcp-server/tests/host.spec.ts scripts/tests/work-reconnect.spec.ts，核对身份变化、重连、重复点击和过期回执。
+
+失效条件 改变 Host 重放语义、构建校验、会话目录或看板数据源时，重新验证中断期间的审批变化和跨进程连接。
+
+- 证据 packages/mcp-server/src/host.ts be3b0458566608a0b21eebfd71a22ce9091fddb331f5976f511dc2e667ac950f
+- 证据 packages/mcp-server/tests/host.spec.ts 9f53d38f8c95f1bfcc21498039256d8d422e31f7784ebd45d55b826f73593734
+- 证据 scripts/work.mjs 80ef1d3d0505b2d847abed3a21d085628d5cd4de69ce1ebf0f0a76ba023525fb
+- 证据 scripts/tests/work-reconnect.spec.ts be451e2763c881f8ece2314b7f0aa23fc4cfe0eaeb13fd32a906d0f24571b0a8
+- 证据 scripts/board/server.mjs 2cf3f0a7f32d8f7321ca8cc8954a9592f5f5652e6f76b025a43bf3e5e20d2744
+- 证据 docs/work-reconnect-zh.md 3e78c161f3c99952686ff03e8d8c412fe1bc4c1f6d39d3e0d8180d1b26a3f09f

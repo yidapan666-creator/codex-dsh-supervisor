@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { preferencesFile, readPreferences, savePreferences } from '../../packages/mcp-server/dist/chat-preferences.js'
 import http from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -29,11 +30,14 @@ export function source(manager, name) {
   let signature, full = 0, pending, until = 0
   async function refresh() {
     const c = manager.connection()
-    await c.ensureConnected()
+    const description = await c.ensureConnected()
+    const instance = description?.hostInstanceId
+      ? createHash('sha256').update(description.hostInstanceId).digest('hex').slice(0,16)
+      : undefined
     await c.ensureGateReady()
     const sessions = await c.listSessions()
     const key = JSON.stringify(sessions.map(s => [s.sessionId,s.updatedAt,s.running]))
-    if (key === signature && !sessions.some(s => s.running) && last.online && !last.partial &&
+    if (instance === last.instance && key === signature && !sessions.some(s => s.running) && last.online && !last.partial &&
         last.runs.every(r => r.mode === 'legacy' || (!r.historyUnavailable && ['COMPLETED','FAILED'].includes(r.status) && r.verdict)) && Date.now()-full < 30000) return last
     const report = await manager.runs(false)
     if (report.unavailableHosts) throw new Error('offline')
@@ -53,9 +57,11 @@ export function source(manager, name) {
         else partial = true
       } catch { partial = true }
     }
+    if (instance && c.currentDescription()?.hostInstanceId !== description.hostInstanceId)
+      throw Error('Host changed during refresh')
     signature = key
     full = Date.now()
-    return {name, online: true, partial, runs}
+    return {name, instance, online: true, partial, runs}
   }
   return async () => {
     if (pending) return pending

@@ -252,3 +252,93 @@ describe('bounded event cache', () => {
     expect(snapshot.events.map(e => e.seq)).toEqual([1, 2])
   })
 })
+
+describe('interaction recovery across Work disconnects', () => {
+  async function setup() {
+    const api = new FakeApi()
+    api.addRow('s1', { cwd: '/work', events: [packetEvent(1)] })
+    const host = connected(api)
+    await host.ensureConnected()
+    await host.refreshSession('s1')
+    const approval = (id: string) => api.pushMux({ rpcId: id, payload: {
+      type: 'approval/requested', sessionId: 's1', approvalId: 'a-' + id, toolName: 'terminal',
+    } })
+    const question = (id: string) => api.pushMux({ rpcId: id, payload: {
+      type: 'question/requested', sessionId: 's1', questions: [{ id: 'q', question: 'continue?' }],
+    } })
+    return { api, host, approval, question, read: () => host.cachedSession('s1') }
+  }
+
+  it('ignores late resolution frames for other interactions', async () => {
+    const { api, approval, question, read } = await setup()
+    approval('current')
+    question('current-q')
+    api.pushMux({ rpcId: 'done', payload: { type: 'approval/resolved', sessionId: 's1', approvalId: 'old', outcome: 'rejected' } })
+    api.pushMux({ rpcId: 'done2', payload: { type: 'question/resolved', sessionId: 's1', questionRpcId: 'old-q', outcome: 'answered' } })
+    await settleFrames()
+    expect(read()?.pendingApproval?.rpcId).toBe('current')
+    expect(read()?.pendingQuestion?.rpcId).toBe('current-q')
+    api.pushMux({ rpcId: 'done3', payload: { type: 'approval/resolved', sessionId: 's1', approvalId: 'a-current', outcome: 'rejected' } })
+    api.pushMux({ rpcId: 'done4', payload: { type: 'question/resolved', sessionId: 's1', questionRpcId: 'current-q', outcome: 'answered' } })
+    await settleFrames()
+    expect(read()?.pendingApproval).toBeUndefined()
+    expect(read()?.pendingQuestion).toBeUndefined()
+  })
+
+  it('retires not-pending responses but preserves correctable bad responses', async () => {
+    const { api, host, approval, question, read } = await setup()
+    approval('r')
+    question('q')
+    await settleFrames()
+    api.api.respond = async () => ({ accepted: false, reason: 'bad-response' })
+    await expect(host.answerQuestion('s1', 'q', [])).rejects.toThrow(/bad-response/)
+    expect(read()?.pendingQuestion?.rpcId).toBe('q')
+    api.api.respond = async () => ({ accepted: false, reason: 'not-pending' })
+    await expect(host.answerApproval('s1', 'r', 'rejected')).rejects.toThrow(/not-pending/)
+    await expect(host.answerQuestion('s1', 'q', [])).rejects.toThrow(/not-pending/)
+    expect(read()?.pendingApproval).toBeUndefined()
+    expect(read()?.pendingQuestion).toBeUndefined()
+  })
+
+  it('sends one decision, never clears a replacement when an old receipt arrives', async () => {
+    const { api, host, approval, read } = await setup()
+    approval('old')
+    await settleFrames()
+    let finish!: () => void
+    let sent = 0
+    api.api.respond = () => new Promise(resolve => {
+      sent++
+      finish = () => resolve({ accepted: true })
+    })
+    const pending = host.answerApproval('s1', 'old', 'rejected')
+    const duplicate = host.answerApproval('s1', 'old', 'rejected').catch(e => e)
+    expect(sent).toBe(1)
+    approval('new')
+    await settleFrames()
+    finish()
+    await pending
+    expect(await duplicate).toBeInstanceOf(Error)
+    expect(read()?.pendingApproval?.rpcId).toBe('new')
+    api.api.respond = async () => ({ accepted: true })
+    await host.answerApproval('s1', 'new', 'rejected')
+    expect(read()?.pendingApproval).toBeUndefined()
+  })
+
+  it('discards unanswered local prompts on stream loss and accepts fresh Host replay', async () => {
+    const { api, host, approval, question } = await setup()
+    approval('r')
+    question('q')
+    await settleFrames()
+    const changed = host.waitForChange('s1', 1000)
+    api.pushMux({ rpcId: 'lost', payload: { type: 'stream/error', message: 'lost' } })
+    expect(await changed).toBe(true)
+    await host.ensureConnected(3000)
+    const snap = await host.refreshSession('s1')
+    expect(snap.pendingApproval).toBeUndefined()
+    expect(snap.pendingQuestion).toBeUndefined()
+    await expect(host.answerApproval('s1', 'r', 'allowed-once')).rejects.toThrow(/no pending/)
+    question('fresh')
+    await settleFrames()
+    expect(host.cachedSession('s1')?.pendingQuestion?.rpcId).toBe('fresh')
+  })
+})

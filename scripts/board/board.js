@@ -88,10 +88,12 @@ async function refresh() {
     if (!response.ok) throw Error()
     const data = await response.json()
     if (paused) return
+    const primary = data[0]?.instance
+    $('live').title = primary ? '主机标识 ' + primary : '此看板未提供主机标识，请核对项目入口'
     const issues = data.filter(s=>!s.online || s.partial)
     notice(issues.map(s=>s.name+(s.online?' · 部分任务暂时不可用':' · 已断开，已有记录可能过期')).join('　'))
     $('live').className = issues.length?'':'good'
-    $('live').textContent = (issues.length?'同步异常 ':'已同步 ')+clock(Date.now())
+    $('live').textContent = (issues.length?'同步异常 ':!primary?'未核对主机 ':'已同步 ')+clock(Date.now())
     runs = data.flatMap(s=>s.runs).sort((a,b)=>b.updated-a.updated)
     draw()
   } catch {
