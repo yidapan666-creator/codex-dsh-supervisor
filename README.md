@@ -98,7 +98,7 @@ Reconnect uses the durable `sessionId`, `runId`, request receipt, and observatio
 - `@dsh-gate/supervisor-tools` — Host-side admission, handoff, Git scope, budget, and execution enforcement.
 - `@dsh-gate/decision-policy` — versioned intervention policy with explain, dry-run, and shadow evaluation.
 - `@dsh-gate/run-journal` — bounded, atomic, model-free terminal run records.
-- `@dsh-gate/rag-context` — ranks verified project notes for local retrieval. Notes are never injected into live sessions automatically.
+- `@dsh-gate/rag-context` — ranks project notes for explicit queries. New tasks separately receive a bounded snapshot of evidence-checked notes.
 
 Only the thin `@yidapan666/dsh-gate` installer is published to npm. It downloads an immutable, checksummed GitHub Release. npm, offline bundles, and source installs provide the same workflow when they target the same version; pushing `main` alone does not publish a release.
 
@@ -110,6 +110,13 @@ Only the thin `@yidapan666/dsh-gate` installer is published to npm. It downloads
 
 
 ### Project memory and candidate checks
+
+Each new task pins the [supervision agreement](packages/dsh-supervisor-tools/PROJECT.md)
+and validated notes from its own workspace in the task packet and admission receipt.
+Root updates working memory through structured tool calls. Reattach with
+`dsh_recover`, then read `dsh_memory_read` before changing direction.
+See the [shared memory guide](docs/shared-memory-zh.md) for checkpoint fields,
+conflicts, compaction and the read-only MCP probe.
 
 After building, run `pnpm memory:check` and `pnpm memory:search "会话恢复"`.
 The [project notes](docs/project-memory-zh.md) include specific observations,
