@@ -29,3 +29,9 @@ node scripts/probe-dsh03.mjs "$candidate"
 1. 按上游 [Session 事件传输](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/api/session-controller/src/client/transport.ts) 的事件首尾序号处理窗口和替换。模拟重连重叠、缺口和乱序。重复页不得重复应用，缺页必须重新取证。SDK 的 resumeSession 无法单独证明事件连续性。
 2. 在候选 Host 上做同一 requestId 的断连重试，验证任务只入队一次，旧 runId 的 steer 被拒绝，进程重启不能重放写权限。
 3. 重放子任务晚于 Root 结算和无效 handoff。只有当前 run 的有效交接、轮次结束和子任务收敛同时成立才能完成。三项通过后再讨论迁移默认 Host。
+
+## 2026-12-14 增量验证
+
+运行 `node scripts/probe-rc-stream.mjs`。该检查使用本机 0.3.0-rc.1 SDK 的两个真实进程、临时会话库和仅监听回环地址的模型替身。第二个进程的请求必须带上第一个进程收到的随机回复。只在隔离夹具中读取已关闭的 v4 Zstd 日志，禁止把这条测试路径作为 Gate 的生产连接方式。
+
+本次首轮实时事件序号为 3–17，重连后为 19–27。序号 18 是 session/end-seed。夹具中的完整持久历史从 0 开始，共 28 项。校验器遇到断序时停止，重新载入带重叠的事件页后逐项对照原记录，两轮均有结束事件。页边界由夹具重组。此测试未替代 0.3 Web Host 实时传输、审批、写权限或子任务接入验收。不得据此升级现用 Host。

@@ -83,3 +83,23 @@ Root 可在检查点的可选 `lesson` 中写清适用场景、证据位置、�
 运行 `pnpm exec vitest run packages/mcp-server/tests/universal-task.spec.ts packages/mcp-server/tests/memory-roundtrip.spec.ts packages/mcp-server/tests/shared-memory.spec.ts packages/dsh-supervisor-tools/tests/memory-recovery.spec.ts` 验证跨端交接、篡改镜像、压缩及过期版本。测试使用模拟传输和模型输出。
 
 构建后可对同一构建版本的本机 Host 运行 `node scripts/probe-memory.mjs http://127.0.0.1:18083`。端口按实际配置替换。该命令通过 MCP 标准输入输出检查工具声明、Host 发现和无效任务拒绝，不会创建模型任务。若使用独立状态目录，先将 DSH_HOST_TOKEN_FILE 指向对应私有凭据文件。
+
+## 本地任务分支与记忆复核
+
+在项目仓库执行 `node scripts/task-trace.mjs begin T-042 chat-20261214`。参数依次为唯一任务 ID 和脱敏的需求来源引用。它从已提交的 HEAD 创建 task/T-042 和独立工作树，写入 docs/tasks/T-042 下的 TASK、PROGRESS、REVIEW 三份 Markdown。用户原目录的暂存与未提交改动留在原处。记录初始状态的摘要只用于提醒有既存改动，不能证明文件字节未变。模板不会派发任务。补齐范围、验收项和反例后再从新目录工作。
+
+在配置过匹配版本的 Work 仓库执行 `node scripts/task-trace.mjs inspect HOST_ID SESSION_ID REQUEST_ID RUN_ID`，只读取本机 Host，输出脱敏的状态摘要。参数均取自原回执。输出中的 Git 版本来自观察时，不能倒推派发基线。记录在原任务进度中，保留未决问题。禁止把含凭据的启动链接、完整对话、审批载荷或内部日志贴进记录。观察结果不能替代 dsh_wait 和独立复核。只读任务不自动创建任何项目笔记。
+
+派发前使用 dsh_prepare。根目录 PROJECT.md 存项目级约束的证据，WORKING_MEMORY.md 存按任务检索的经验。两者沿用 docs/project-memory-zh.md 的单条证据格式。项目规则优先，经验按标题、结论和失效条件匹配。只采用证据有效的记录。重名冲突排除，链接和异常文件不进入上下文。摘要带来源和版本指纹，最多 16 条、4096 字节。检查时使用 node scripts/project-memory.mjs。
+
+监管方复核后用 `node scripts/memory-review.mjs revision` 记录当前工作记忆文件的散列。在审核期间保留该值。审核一份仅含一个完整二级标题记录的 Markdown 后，运行 `node scripts/memory-review.mjs accept 候选.md 原散列`。命令检查证据、原版本及同名冲突，串行处理经该命令发起的写入。版本冲突时重读差异。它不审核工程判断，也不控制外部编辑器。过期证据需按新版本重新验证。用户规则由维护人审定，不能由 Root 自行升级为权限。
+
+候选分支完成后，在工作树根目录运行 `node scripts/task-trace.mjs check BASE_SHA CANDIDATE_SHA scripts docs`。按原约定替换末尾的允许路径。使用预先记录的完整提交号，基线须为候选祖先。检查会拒绝主分支、工作区改动、版本漂移和未覆盖的改名源或目标。通过后仍需人工核验 Host 授权、测试和交付内容。Git 忽略项不在本次文件对比范围。
+
+## Work 桌面入口的交付方式
+
+1. 新派发先执行 dsh_prepare。Work 在本机按目标核验三份记忆，返回来源、已核验摘要、交付入口和处理建议。摘要只作参考。Work 把选中内容的指纹与原协议摘要绑定，准入时重新核对。新增加的任务上下文只包含来源、指纹和交付要求。原 Host 的共享上下文仍按原协议生成。不要把未授权的文档正文、源码或聊天记录填入外部模型上下文。
+2. 纯文档优先使用用户指定目录。没有指定时，监管方可在已授权的项目目录运行 `node scripts/task-trace.mjs begin D-042 chat-20261214 --docs`。该命令只建立或复用 `deliverables/D-042/`，不拉工作树，不生成三份模板。每个新任务使用独立编号，重连沿用原编号。派发时明确可写范围，要求交接的 artifacts 列出原件相对路径。项目代码变更仍按独立工作树流程处理。
+3. 接回时用原主机、会话、请求和运行编号。只有匹配的 dsh_wait 返回 COMPLETED 才会登记。Work 验证原件相对路径、文件字节数和 SHA-256 后，将本机链接写入 Work 安装目录的 `.dsh-state/Deliveries/index.html`。相同运行号只保留一条记录。清单无权批准或重新派发。执行和监管可以各有日志，文档只在指定目录维护一份。
+4. 清单只存本机路径、文件指纹、短标识和登记时间等元数据。最多 100 项和 1 MiB，先到的限制生效。移出清单不删除原件。登记时校验，后续再次等待同一已完成任务会重新核对。移动、删除工作树之前先确认原件已在最终保留的位置。浏览器预览若限制本地链接，请在 Mac 上打开原 HTML。
+5. 只有清单本身受此限额。运行回执日志默认按 10000 条、180 天或 256 MiB 轮换。Host 会话、工作树、模型运行环境和成品独立占用空间。没有默认清盘、强制合并或自动删除历史文件的动作。

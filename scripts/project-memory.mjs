@@ -1,11 +1,9 @@
-import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { InMemoryLexicalRetriever } from '../packages/rag-context/src/index.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const path = 'docs/project-memory-zh.md'
-import { checkMemory as check, sourceHash } from '../packages/dsh-supervisor-tools/project-memory.mjs'
+import { checkMemory as check, sourceHash, corpus } from './work-link/notes.mjs'
 export function checkMemory(markdown, today, digest = relative => sourceHash(root, relative)) {
   return check(markdown, today, digest)
 }
@@ -34,7 +32,7 @@ export async function searchMemory(records, query, budget = 8192) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { records, rejected } = await checkMemory(await readFile(join(root, path), 'utf8'))
+  const { records, rejected } = await corpus(root)
   for (const entry of rejected) console.error('Excluded:', entry.title, entry.reason)
   const query = process.argv.slice(2).join(' ').trim()
   if (!query) {

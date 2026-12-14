@@ -41,3 +41,24 @@ try {
   console.log(JSON.stringify({ version, sdkInitialize: true, restoredWorkingDirectory: true,
     modelInvoked: false, legacyNetworkClient: false, reviewedMigrationReady: false }))
 } finally { await rm(home, { recursive: true, force: true }) }
+
+// Use the pinned candidate's own wire validator. Feed synthetic page boundaries
+// here so no live Host or provider is needed to exercise loss and replay.
+const {assertSessionWireEvent} = await import(pathToFileURL(join(packages,
+  'dsh-api-session-controller/lib/types/client/session-wire-event.js')).href)
+const {journalWindow} = await import('./session-window.mjs')
+const window = journalWindow('probe',assertSessionWireEvent)
+const entry = seq => ({type:'event', event:{seq,time:seq,type:'fixture/record',data:{},ignorable:true}})
+const page = (type,seqs,hasMore=false)=>window.apply('probe',{type,page:{records:seqs.map(entry),hasMore}})
+page('replace',[3,4],true)
+assert.throws(()=>window.history())
+page('prepend',[0,1,2,3])
+page('prepend',[0,1,2,3])
+window.apply('probe',{type:'append',entry:entry(5)})
+assert.deepEqual(window.history().map(e=>e.seq),[0,1,2,3,4,5])
+assert.throws(()=>window.apply('probe',{type:'append',entry:entry(7)}))
+assert.throws(()=>window.history())
+assert.throws(()=>page('replace',[2,1]))
+page('replace',[0,1])
+assert.equal(window.history().length,2)
+console.log('RC.1 wire replay, overlap, gap, order and replacement checks passed.')

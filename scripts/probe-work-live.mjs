@@ -2,7 +2,7 @@
 // No user credentials, live Host session store, paid model or repository writes.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { copyFile, cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -13,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from '../.dsh-state/dsh/node_modules/jsdom/lib/api.js'
 import { GatewayManager } from '../packages/mcp-server/dist/gateway.js'
+import { readIndex } from './work-link/delivery.mjs'
 import { linkedBoard } from './work-link/board.mjs'
 import { serve, source } from './board/server.mjs'
 
@@ -85,14 +86,15 @@ async function fixture(req,res) {
   const {messages,model} = JSON.parse(body)
   const prompt = messages.find(m=>m.role==='user' && typeof m.content==='string' && m.content.includes('<dsh-supervised-task>'))
   assert(prompt,'Missing task packet')
-  const {sessionId,runId,completionToken} = JSON.parse(prompt.content.split('<dsh-supervised-task>')[1].split('</dsh-supervised-task>')[0])
+  const {sessionId,runId,completionToken,context} = JSON.parse(prompt.content.split('<dsh-supervised-task>')[1].split('</dsh-supervised-task>')[0])
+  assert(context.includes('[work-link-v1]') && !context.includes('Reconcile first'))
   const i = ++step
   assert(i<=3,'Unexpected additional completion')
   if (i===2) await advance.promise
   if (i===3) await release.promise
   const name = i<=2 ? 'supervisor_progress' : 'supervisor_handoff'
   const args = i<=2 ? {sessionId,runId,phase:i===1?'investigating':'verifying',milestone:i===1?milestone:nextMilestone,nextAction:'Check reconnect',needsSupervisor:false}
-    : {sessionId,runId,completionToken,status:'completed',stage:'offline-reconnect',summary,files:[],verification:[],artifacts:[]}
+    : {sessionId,runId,completionToken,status:'completed',stage:'offline-reconnect',summary,files:[],verification:[],artifacts:['result.md']}
   emitted.set(args.milestone ?? args.summary,Date.now())
   const delta = {tool_calls:[{index:0,id:'call_'+i,type:'function',function:{name,arguments:JSON.stringify(args)}}]}
   res.writeHead(200,{'Content-Type':'text/event-stream'})
@@ -129,10 +131,27 @@ async function check() {
   const readHost = source(manager,'probe')
   const boardPort = await listen(linkedBoard(serve([readHost],join(dir,'preferences.json')),readHost,state))
   await writeFile(join(state,'work.json'),JSON.stringify({hostPort,boardPort}))
+  const project = join(dir,'project')
+  await mkdir(join(project,'src'))
+  await writeFile(join(project,'result.md'),'single fixture document')
+  const evidence = join(project,'src/receipt.js')
+  const fact = 'export const reconcile = true'
+  await writeFile(evidence,fact)
+  const day = offset => new Date(Date.now()+offset*86400000).toISOString().slice(0,10)
+  await writeFile(join(project,'WORKING_MEMORY.md'),[
+    '## Offline reconnect verification', '核验日 '+day(0),'复核日 '+day(10),
+    '结论 Reconcile first using the original admission receipt.',
+    '依据 A retry after a lost response must preserve identity.',
+    '验证 Check that both clients find one matching run.',
+    '失效条件 Recheck if the admission protocol changes.',
+    '- 证据 src/receipt.js '+createHash('sha256').update(fact).digest('hex'),
+  ].join('\n'))
   const first = await client()
   const {sessionId} = await first.call('dsh_start_or_connect',{cwd:join(dir,'project')})
   const objective = 'Offline reconnect fixture'
-  const {projectDigest} = await first.call('dsh_prepare',{sessionId,objective,maxDirectChildren:0})
+  const {projectDigest,notes,work} = await first.call('dsh_prepare',{sessionId,objective,maxDirectChildren:0})
+  assert(notes.some(note=>note.includes('WORKING_MEMORY.md') && note.includes('Reconcile first')))
+  assert.equal(work.source,'Codex Work')
   const requestId = randomUUID()
   const receipt = await first.call('dsh_task',{sessionId,requestId,objective,projectDigest,
     supervisionMode:'delegated',writerMode:'read_only',authority:{maxDirectChildren:0}})
@@ -219,6 +238,10 @@ async function check() {
   const report = await second.call('dsh_runs')
   assert.equal(report.entries.length,1)
   assert.equal(report.entries[0].requestId,requestId)
+  const retry = await second.call('dsh_task',{sessionId,requestId,objective,projectDigest,
+    supervisionMode:'delegated',writerMode:'read_only',authority:{maxDirectChildren:0}})
+  assert.equal(retry.reconciled,true)
+  assert.equal(retry.runId,receipt.runId)
   const recovered = await second.call('dsh_recover',address)
   assert.equal(recovered.recovery.kind,'REATTACHED')
   assert.equal(recovered.runId,address.runId)
@@ -231,13 +254,26 @@ async function check() {
   advance.resolve()
   await expectSidebar(nextMilestone,3)
   release.resolve()
-  const final = await second.call('dsh_wait',{...address,afterAsOfSeq:recovered.asOfSeq,timeoutMs:10000})
+  // Measure first visibility concurrently. A wait response can take the full
+  // observation window even when the sidebar already shows the terminal event.
+  const [final] = await Promise.all([
+    second.call('dsh_wait',{...address,afterAsOfSeq:recovered.asOfSeq,timeoutMs:10000}),
+    expectSidebar(summary,4,'运行完成'),
+  ])
   assert.equal(final.status,'COMPLETED',final.stage)
   assert(final.asOfSeq>recovered.asOfSeq)
+  const rows=await readIndex(state)
+  assert.equal(rows.length,1)
+  assert.equal(rows[0].key,receipt.boardKey)
+  assert.equal(rows[0].invalid,false)
+  assert.deepEqual(rows[0].files.map(f=>f.path),['result.md'])
+  const again=await second.call('dsh_wait',{...address,afterAsOfSeq:final.asOfSeq,timeoutMs:1000})
+  assert.equal(again.status,'COMPLETED')
+  assert.deepEqual(await readIndex(state),rows)
+  console.log('Repeat wait kept one verified file pointer.')
   const done = await snapshot(summary)
   assert.equal(done.status,'COMPLETED')
   await rendered('运行完成',summary)
-  await expectSidebar(summary,4,'运行完成')
   assert.deepEqual(done.items.map(x=>x.message),[objective,milestone,nextMilestone,summary])
   const wrong = pinned.replace(/#[0-9a-f]{16}/,'#0000000000000000')
   await openSidebar(wrong)
@@ -247,6 +283,17 @@ async function check() {
   }
   assert.match(sidebar.document.getElementById('title').textContent,/主机不匹配/)
   assert.equal(sidebar.document.querySelectorAll('li').length,0)
+  const fresh = await second.call('dsh_start_or_connect',{cwd:project})
+  assert.notEqual(fresh.sessionId,sessionId)
+  const prepare = () => second.call('dsh_prepare',{sessionId:fresh.sessionId,objective,maxDirectChildren:0})
+  const before = await prepare()
+  assert(before.notes.some(n=>n.includes('Reconcile first')))
+  await writeFile(evidence,'changed')
+  const after = await prepare()
+  assert.equal(after.excluded,1)
+  assert.equal(after.notes.length,0)
+  assert.notEqual(before.projectDigest,after.projectDigest)
+  console.log('Fresh session recovered checked memory and rejected stale evidence.')
   assert.equal(step,3)
   await second.close()
   console.log('Verified one run and four unique timeline entries. External model calls: 0.')

@@ -6,21 +6,23 @@
 
 ## DSH 0.3 会话恢复与升级边界
 
-核验日 2026-12-13
+核验日 2026-12-14
 
 复核日 2027-01-12
 
 结论 0.3.0-rc.1 的 SDK 能恢复已保存的会话工作目录。现有 Gate 仍依赖固定分支的 network-client，不能直接切默认 Host。
 
-依据 macOS 上两个独立子进程使用同一临时 DSH_HOME。第二个进程启动时默认路径为 fresh，恢复后读到 saved。候选包未导出旧连接入口。未发送模型请求，也未验证历史事件是否无缺口。
+依据 macOS 上两个独立子进程使用同一临时 DSH_HOME。第二个进程启动时默认路径为 fresh，恢复后读到 saved。候选包未导出旧连接入口。候选版校验器通过合成日志页的重叠、缺口、乱序和替换测试。独立 SDK 进程通过模拟模型对话复用，按持久日志核验断序。Web Host 迁移仍未验收。
 
 验证 安装步骤见 docs/dsh-03-validation-zh.md。运行 `node scripts/probe-dsh03.mjs`，要求 restoredWorkingDirectory 为 true，reviewedMigrationReady 为 false。
 
 失效条件 更换候选版本、引入新的连接适配器或更改会话持久化后重做恢复、乱序、重放与权限测试。
 
-- 证据 scripts/probe-dsh03.mjs 585b3f1fa5eef72ee33e35d023ab538f837694ac6ee760186bc13ad8f3c43d00
+- 证据 scripts/probe-dsh03.mjs 5d493c12c70caf952c3901f96d6974e0d751e0b7c05779253487cd6172e8a842
+- 证据 scripts/session-window.mjs aa8cad339cb96e8e9bf8c5bbeaf09b14a79c938759e7fec180f2de220c64a15f
+- 证据 scripts/probe-rc-stream.mjs 9604e77c9fe5c73598e0faefeff1c47fd130b857b1cf72108f99a13148c22ba0
 - 证据 packages/mcp-server/src/host.ts be3b0458566608a0b21eebfd71a22ce9091fddb331f5976f511dc2e667ac950f
-- 证据 docs/dsh-03-validation-zh.md 029bee26f8280a2de234dc533b78be59eb67882d75b4ec96158d7b4e2fb8bb0b
+- 证据 docs/dsh-03-validation-zh.md 587ea0cbcdc0eab49adaab6600d165a8c81568c8bf0b2200ce347e752fa63901
 
 ## 需求变更何时进入工作会话
 
@@ -213,7 +215,7 @@
 
 失效条件 等待状态语义、看板刷新缓存、模型接口或客户端连接方式变化后重新运行隔离测试。
 
-- 证据 scripts/probe-work-live.mjs 0169feb9945da54a94cf913a87af457e9941bf7ca3e9fcdf3985721e2122a123
+- 证据 scripts/probe-work-live.mjs e33234c7673e9ebf2c850098781c5642f570ba454bc9736a3e321a2d6a2a84e0
 - 证据 scripts/board/board.js 4174e1d83f30482690ceb77d38f5898e387d54ec269c0d2109c87239e1ebe618
 - 证据 scripts/board/project.mjs 1a759e96db91da5f9fbb50bea6033e020480239dc2a8d8748e16b653d6c9e9bc
 - 证据 scripts/tests/supervision-board.spec.ts 9b62bdd301cb86dacc846b16df7d5edbbef98da1c5f6ff1014d406ac1ae48c6a
@@ -234,7 +236,7 @@
 
 失效条件 准入回执、Host 身份、看板投影或 MCP 配置格式变化时重测。
 
-- 证据 scripts/work-link/entry.mjs a19d4d80363b9435424bc8694e328fbf10428c2b1d88e238259c509293c7a92e
+- 证据 scripts/work-link/entry.mjs b5591fd0acd1cb72586be10a8729c188d292cc9cbc094aa4ceab50202bc3cdb1
 - 证据 scripts/work-link/link.mjs 1128093738ecf2e14a3561e75f83722dfdf598ef18c733b8b2c56f353796f334
 - 证据 scripts/work-link/runtime.mjs 1407944fcc114eef53dded2f1e20b5bee6101c952c3a5a335c239f4ce3e3391c
 - 证据 scripts/work-link/board.mjs f5475f5470dd0f0c81f6ba7cbf2687e5661b863bc65e9a3c5213eb4b45137a65
