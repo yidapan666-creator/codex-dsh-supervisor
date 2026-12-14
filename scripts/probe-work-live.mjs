@@ -13,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from '../.dsh-state/dsh/node_modules/jsdom/lib/api.js'
 import { GatewayManager } from '../packages/mcp-server/dist/gateway.js'
+import { transact } from './work-link/budget.mjs'
 import { readIndex } from './work-link/delivery.mjs'
 import { linkedBoard } from './work-link/board.mjs'
 import { serve, source } from './board/server.mjs'
@@ -22,7 +23,7 @@ const dir = await realpath(await mkdtemp(join(tmpdir(), 'gate-reconnect-')))
 const state = join(dir, '.dsh-state')
 const home = join(state, 'work-home')
 const token = randomUUID()
-const env = { PATH: process.env.PATH, HOME: dir, DSH_RUN_JOURNAL_ENABLED:'false' }
+const env = { DSH_DEFAULT_TASK_TOKEN_BUDGET:'50000000', PATH: process.env.PATH, HOME: dir, DSH_RUN_JOURNAL_ENABLED:'false' }
 const children = new Set()
 const servers = []
 let manager, window, sidebar
@@ -103,6 +104,8 @@ async function fixture(req,res) {
       choices:[{index:0,delta:part,finish_reason}]}
     res.write('data: '+JSON.stringify(frame)+'\n\n')
   }
+  res.write('data: '+JSON.stringify({id:'local-'+i,object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model,choices:[],
+    usage:{prompt_tokens:1000,completion_tokens:100,total_tokens:1100,prompt_cache_hit_tokens:200,prompt_cache_miss_tokens:800}})+'\n\n')
   res.end('data: [DONE]\n\n')
 }
 
@@ -149,13 +152,16 @@ async function check() {
   const first = await client()
   const {sessionId} = await first.call('dsh_start_or_connect',{cwd:join(dir,'project')})
   const objective = 'Offline reconnect fixture'
-  const {projectDigest,notes,work} = await first.call('dsh_prepare',{sessionId,objective,maxDirectChildren:0})
+  const {projectDigest,notes,work,workBudget} = await first.call('dsh_prepare',{sessionId,objective,maxDirectChildren:0})
   assert(notes.some(note=>note.includes('WORKING_MEMORY.md') && note.includes('Reconcile first')))
   assert.equal(work.source,'Codex Work')
+  assert.equal(workBudget.defaultTokens,500000)
+  assert.equal(workBudget.maxDirectChildren,0)
   const requestId = randomUUID()
   const receipt = await first.call('dsh_task',{sessionId,requestId,objective,projectDigest,
     supervisionMode:'delegated',writerMode:'read_only',authority:{maxDirectChildren:0}})
   assert.equal(receipt.requestId,requestId)
+  assert.equal(receipt.tokenBudget.maxTokens,500000)
   const address = {sessionId,runId:receipt.runId}
   await first.close()
   console.log('First client disconnected after one admission')
@@ -242,6 +248,10 @@ async function check() {
     supervisionMode:'delegated',writerMode:'read_only',authority:{maxDirectChildren:0}})
   assert.equal(retry.reconciled,true)
   assert.equal(retry.runId,receipt.runId)
+  const during=await second.call('dsh_budget')
+  assert.equal(during.tasks.length,1)
+  assert.equal(during.daily.committed,500000)
+  assert.equal(during.daily.used,1100)
   const recovered = await second.call('dsh_recover',address)
   assert.equal(recovered.recovery.kind,'REATTACHED')
   assert.equal(recovered.runId,address.runId)
@@ -251,6 +261,10 @@ async function check() {
   // updates ordinary, then time the UI from emission, excluding this gap.
   console.log('Waiting for the Host milestone interval before progress 2')
   await sleep(Math.max(0,emitted.get(milestone)+61500-Date.now()))
+  const watched=transact(state,rows=>rows[0])
+  assert(watched.checked>watched.started+25000,'Independent budget monitor did not observe the live task')
+  assert.equal(watched.used,1100)
+  console.log('Detached budget monitor checked the active Host after disconnect')
   advance.resolve()
   await expectSidebar(nextMilestone,3)
   release.resolve()
@@ -271,6 +285,11 @@ async function check() {
   assert.equal(again.status,'COMPLETED')
   assert.deepEqual(await readIndex(state),rows)
   console.log('Repeat wait kept one verified file pointer.')
+  const bills=await second.call('dsh_budget')
+  assert.equal(bills.tasks.length,1)
+  assert.equal(bills.daily.used,3300)
+  assert.equal(bills.daily.held,0)
+  console.log('Usage verified',bills.daily.buckets,'no duplicate debit')
   const done = await snapshot(summary)
   assert.equal(done.status,'COMPLETED')
   await rendered('运行完成',summary)

@@ -6,4 +6,4 @@
 依据 串行检查曾把等待交接的时间计入页面延迟。并行检查能在等待返回前看到交接。
 验证 运行 node scripts/probe-work-live.mjs，确认两次进度和最终交接分别在十秒内可见，并核对仅有四条不同事件。
 失效条件 更换进度间隔、页面刷新或等待语义后重新测量。此结论限于隔离页面，原生窗口需另验。
-- 证据 scripts/probe-work-live.mjs e33234c7673e9ebf2c850098781c5642f570ba454bc9736a3e321a2d6a2a84e0
+- 证据 scripts/probe-work-live.mjs a89dc694b2a8d714d5264edc4b329690619cb8af41a9019eba9fcd1e644b22d4

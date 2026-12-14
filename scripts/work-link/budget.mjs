@@ -1,0 +1,138 @@
+// Work admission guard. Host remains authoritative for each run's actual usage.
+import { DatabaseSync } from 'node:sqlite'
+import { closeSync, openSync, lstatSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { digest } from './link.mjs'
+
+export const dailyLimit=5_000_000
+export const tiers={
+  economy:{name:'S',tokens:100_000,children:0,minutes:20},
+  balanced:{name:'M',tokens:500_000,children:1,minutes:45},
+  engineering:{name:'L',tokens:2_000_000,children:2,minutes:120},
+  critical:{name:'XL',tokens:5_000_000,children:3,minutes:240}
+}
+export const day=at=>new Date(at+28800000).toISOString().slice(0,10)
+export const keyOf=(sid,req)=>digest(JSON.stringify([sid,req]))
+const goalOf=(cwd,objective)=>digest(JSON.stringify([cwd,objective.trim().replace(/\s+/gu,' ').toLowerCase()]))
+const whole=n=>Number.isSafeInteger(n)&&n>=0
+export const fields=['uncachedInputTokens','outputTokens','cacheReadTokens','cacheWriteTokens']
+export function verified(b) {
+  if(!b || b.enforcement!=='DSH_HOST_RUNTIME'||b.coverage!=='run_tree'||
+     !whole(b.limitTokens)||!b.limitTokens||!whole(b.observedTokens)||
+     !fields.every(k=>whole(b[k]))||fields.reduce((n,k)=>n+b[k],0)!==b.observedTokens)
+    throw Error('Missing or inconsistent Host accounting. Admission blocked.')
+  return Object.fromEntries(fields.map(k=>[k,b[k]]))
+}
+
+// Transactions only span local synchronous operations. Never hold a lock across Host I/O.
+export function transact(dir,fn) {
+  const path=join(realpathSync(dir),'work-budget.sqlite')
+  try{closeSync(openSync(path,'wx',0o600))}catch(e){if(e.code!=='EEXIST')throw e}
+  const st=lstatSync(path)
+  if(!st.isFile()||st.nlink!==1||(st.mode&0o077))throw Error('Unsafe Work budget file')
+  const db=new DatabaseSync(path)
+  try {
+    db.exec('PRAGMA busy_timeout=4000; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+    const before=new Map(db.prepare('SELECT id,body FROM runs').all().map(x=>[x.id,x.body]))
+    const rows=[...before.values()].map(x=>JSON.parse(x))
+    const result=fn(rows)
+    if(result?.then)throw Error('Asynchronous budget transaction')
+    const save=db.prepare('INSERT OR REPLACE INTO runs VALUES (?,?)')
+    for(const r of rows){
+      const body=JSON.stringify(r)
+      if(before.get(r.id)!==body)save.run(r.id,body)
+      before.delete(r.id)
+    }
+    if(before.size)throw Error('Budget history cannot be removed')
+    db.exec('COMMIT')
+    return result
+  } finally { db.close() }
+}
+
+export function totals(rows) {
+  const used=rows.reduce((n,r)=>n+r.used,0)
+  const held=rows.reduce((n,r)=>n+(r.closed?0:Math.max(0,r.limit-r.used)),0)
+  return {used,held,committed:used+held}
+}
+export function today(rows,now=Date.now()){
+  // Active reservations roll forward. A run crossing midnight is conservatively
+  // charged in full on settlement day, rather than dropping its pending debit.
+  const date=day(now)
+  const list=rows.filter(r=>!r.closed||day(r.closed)===date)
+  const n=totals(list)
+  return {date,limit:dailyLimit,...n,available:Math.max(0,dailyLimit-n.committed),
+    buckets:Object.fromEntries(fields.map(k=>[k,list.reduce((sum,r)=>sum+(r.buckets?.[k]??0),0)]))}
+}
+export function selectTier(input,prefs) {
+  const profile=input.reasoning?.profile??prefs?.reasoning?.profile??'balanced'
+  if(!Object.hasOwn(tiers,profile))throw Error('Unknown budget profile')
+  return tiers[profile]
+}
+
+export function reserve(rows,{input,cwd,prefs,now=Date.now()}) {
+  const {sessionId:sid,requestId:req,objective,parentRunId}=input
+  if(!sid||!req||!objective?.trim())throw Error('Missing Work task identity')
+  const id=keyOf(sid,req), goal=goalOf(cwd,objective)
+  const signature=digest(JSON.stringify([goal,parentRunId,input.tokenBudget?.maxTokens,input.authority?.maxDirectChildren,input.reasoning?.profile,input.context]))
+  const prior=rows.find(r=>r.id===id)
+  if(prior){
+    if(prior.signature!==signature)throw Error('Request changed. Reconcile the original Work receipt.')
+    return prior
+  }
+  const parent=parentRunId&&rows.find(r=>r.sid===sid&&r.run===parentRunId)
+  if(parentRunId&&!parent)throw Error('Unknown parent budget. Reconcile before continuing.')
+  const ref=input.context?.match(/^\[work-task:([a-f0-9]{20})\]/m)?.[1]
+  const linked=ref&&rows.find(r=>r.group===ref)
+  if(ref&&!linked)throw Error('Unknown original task budget')
+  const related=rows.filter(r=>r.sid===sid||r.goal===goal||r.group===ref)
+  if(new Set(related.map(r=>r.group)).size>1)throw Error('Conflicting original task budgets')
+  const first=parent||linked||related[0]
+  const tier=selectTier(input,prefs)
+  const requested=input.tokenBudget?.maxTokens??prefs?.maxTokens
+  if(requested!==undefined&&(!whole(requested)||!requested||requested>tier.tokens))
+    throw Error('Requested budget exceeds '+tier.name+' ceiling '+tier.tokens+'. Do not auto-expand.')
+  const group=first?.group??id.slice(0,20)
+  const cap=first?.cap??requested??tier.tokens
+  const allocated=totals(rows.filter(r=>r.group===group))
+  const remaining=cap-allocated.committed
+  if(remaining<=0)throw Error('Original task budget exhausted or reserved. Reconcile before continuing.')
+  const available=today(rows,now).available
+  if(available<=0)throw Error('Shanghai daily budget exhausted or reserved')
+  const limit=Math.min(requested??tier.tokens,remaining,available)
+  const maxChildren=first?Math.min(first.children,tier.children):tier.children
+  const wanted=input.authority?.maxDirectChildren??prefs?.maxDirectChildren??maxChildren
+  const children=parent?parent.children:Math.min(wanted,maxChildren)
+  if(input.authority?.maxDirectChildren!==undefined && input.authority.maxDirectChildren!==children)
+    throw Error('Direct child count exceeds the assigned task limit '+children)
+  const r={id,sid,request:req,goal,group,signature,cap,limit,children,tier:tier.name,minutes:tier.minutes,
+    started:now,used:0,status:'RESERVED',managed:true}
+  rows.push(r)
+  return r
+}
+
+export function reconcile(rows,entry,{cwd,started,settled=false,now=Date.now()}={}){
+  const {sessionId:sid,runId:run,requestId:req,budget:b}=entry
+  if(!sid||!run||!req||entry.budgetWarning)throw Error('Unconfirmed Work budget')
+  const buckets=verified(b)
+  const id=keyOf(sid,req)
+  let r=rows.find(r=>r.id===id)
+  if(!r){
+    if(!cwd||!whole(started))throw Error('Missing historical task identity')
+    const goal=goalOf(cwd,entry.objective)
+    const original=rows.find(x=>x.sid===sid||x.goal===goal)
+    r={id,sid,request:req,goal,group:original?.group??id.slice(0,20),cap:original?.cap??b.limitTokens,
+      limit:b.limitTokens,children:0,started,used:0,managed:false,tier:'旧'}
+    rows.push(r)
+  }
+  if((r.run&&r.run!==run)||r.limit!==b.limitTokens)throw Error('Host budget identity mismatch')
+  if((r.seq??-1)>entry.asOfSeq)return r
+  if(r.closed&&entry.asOfSeq===r.seq&&entry.status==='WAITING')return r
+  if(r.used>b.observedTokens)throw Error('Host usage regressed. Reconcile before continuing.')
+  Object.assign(r,{run,seq:entry.asOfSeq,buckets,used:b.observedTokens,sessions:b.sessions,
+    status:b.status==='REQUEST_REJECTED'?'REQUEST_REJECTED':entry.status})
+  const done=entry.status==='COMPLETED'||(entry.workerState==='IDLE'&&(b.sessions===1||settled)&&
+    (entry.status==='FAILED'||b.status==='REQUEST_REJECTED'||b.exhausted))
+  if(done)r.closed??=r.managed?now:started
+  else if(r.closed)delete r.closed
+  return r
+}

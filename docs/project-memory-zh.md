@@ -215,7 +215,7 @@
 
 失效条件 等待状态语义、看板刷新缓存、模型接口或客户端连接方式变化后重新运行隔离测试。
 
-- 证据 scripts/probe-work-live.mjs e33234c7673e9ebf2c850098781c5642f570ba454bc9736a3e321a2d6a2a84e0
+- 证据 scripts/probe-work-live.mjs a89dc694b2a8d714d5264edc4b329690619cb8af41a9019eba9fcd1e644b22d4
 - 证据 scripts/board/board.js 4174e1d83f30482690ceb77d38f5898e387d54ec269c0d2109c87239e1ebe618
 - 证据 scripts/board/project.mjs 1a759e96db91da5f9fbb50bea6033e020480239dc2a8d8748e16b653d6c9e9bc
 - 证据 scripts/tests/supervision-board.spec.ts 9b62bdd301cb86dacc846b16df7d5edbbef98da1c5f6ff1014d406ac1ae48c6a
@@ -236,7 +236,7 @@
 
 失效条件 准入回执、Host 身份、看板投影或 MCP 配置格式变化时重测。
 
-- 证据 scripts/work-link/entry.mjs b5591fd0acd1cb72586be10a8729c188d292cc9cbc094aa4ceab50202bc3cdb1
+- 证据 scripts/work-link/entry.mjs a9c27c46b9d9e3d9322a5862f07ca8fcfed5ffc1db31c0cc2cbcf4ee5097953e
 - 证据 scripts/work-link/link.mjs 1128093738ecf2e14a3561e75f83722dfdf598ef18c733b8b2c56f353796f334
 - 证据 scripts/work-link/runtime.mjs 1407944fcc114eef53dded2f1e20b5bee6101c952c3a5a335c239f4ce3e3391c
 - 证据 scripts/work-link/board.mjs f5475f5470dd0f0c81f6ba7cbf2687e5661b863bc65e9a3c5213eb4b45137a65
