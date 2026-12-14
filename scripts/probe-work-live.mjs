@@ -13,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from '../.dsh-state/dsh/node_modules/jsdom/lib/api.js'
 import { GatewayManager } from '../packages/mcp-server/dist/gateway.js'
+import { linkedBoard } from './work-link/board.mjs'
 import { serve, source } from './board/server.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -23,7 +24,7 @@ const token = randomUUID()
 const env = { PATH: process.env.PATH, HOME: dir, DSH_RUN_JOURNAL_ENABLED:'false' }
 const children = new Set()
 const servers = []
-let manager, window
+let manager, window, sidebar
 async function listen(server) {
   servers.push(server)
   server.listen(0, '127.0.0.1')
@@ -69,10 +70,13 @@ async function client() {
   }
 }
 
+const advance = Promise.withResolvers()
 const release = Promise.withResolvers()
+const nextMilestone = 'Second test milestone'
 let step = 0
 const milestone = 'Offline test milestone'
 const summary = 'Offline test handoff'
+const emitted = new Map()
 async function fixture(req,res) {
   assert.equal(req.method,'POST')
   assert(req.url.endsWith('/chat/completions'))
@@ -83,11 +87,13 @@ async function fixture(req,res) {
   assert(prompt,'Missing task packet')
   const {sessionId,runId,completionToken} = JSON.parse(prompt.content.split('<dsh-supervised-task>')[1].split('</dsh-supervised-task>')[0])
   const i = ++step
-  assert(i<=2,'Unexpected additional completion')
-  if (i===2) await release.promise
-  const name = i===1 ? 'supervisor_progress' : 'supervisor_handoff'
-  const args = i===1 ? {sessionId,runId,phase:'verifying',milestone,nextAction:'Check reconnect',needsSupervisor:false}
+  assert(i<=3,'Unexpected additional completion')
+  if (i===2) await advance.promise
+  if (i===3) await release.promise
+  const name = i<=2 ? 'supervisor_progress' : 'supervisor_handoff'
+  const args = i<=2 ? {sessionId,runId,phase:i===1?'investigating':'verifying',milestone:i===1?milestone:nextMilestone,nextAction:'Check reconnect',needsSupervisor:false}
     : {sessionId,runId,completionToken,status:'completed',stage:'offline-reconnect',summary,files:[],verification:[],artifacts:[]}
+  emitted.set(args.milestone ?? args.summary,Date.now())
   const delta = {tool_calls:[{index:0,id:'call_'+i,type:'function',function:{name,arguments:JSON.stringify(args)}}]}
   res.writeHead(200,{'Content-Type':'text/event-stream'})
   for (const [part,finish_reason] of [[{role:'assistant'},null],[delta,null],[{},'tool_calls']]) {
@@ -102,6 +108,7 @@ async function check() {
   for (const sub of [home,join(state,'host'),join(dir,'scripts'),join(dir,'project')]) await mkdir(sub,{recursive:true})
   await symlink(join(root,'packages'),join(dir,'packages'))
   await copyFile(join(root,'scripts/work.mjs'),join(dir,'scripts/work.mjs'))
+  await cp(join(root,'scripts/work-link'),join(dir,'scripts/work-link'),{recursive:true})
   await cp(join(root,'.dsh-state/work-home/profiles'),join(home,'profiles'),{recursive:true,verbatimSymlinks:true})
   await writeFile(join(state,'host/auth.token'),token,{mode:0o600})
   const modelPort = await listen(createServer((req,res)=>fixture(req,res).catch(e=>{res.writeHead(400).end();fail(e)})))
@@ -119,7 +126,8 @@ async function check() {
     try { await fetch(host,{signal:AbortSignal.timeout(500)}); break } catch { await sleep(100) }
   }
   manager = GatewayManager.fromEnvironment({...env,DSH_HOST_URL:host,DSH_HOST_TOKEN:token})
-  const boardPort = await listen(serve([source(manager,'probe')],join(dir,'preferences.json')))
+  const readHost = source(manager,'probe')
+  const boardPort = await listen(linkedBoard(serve([readHost],join(dir,'preferences.json')),readHost,state))
   await writeFile(join(state,'work.json'),JSON.stringify({hostPort,boardPort}))
   const first = await client()
   const {sessionId} = await first.call('dsh_start_or_connect',{cwd:join(dir,'project')})
@@ -144,13 +152,39 @@ async function check() {
     return fetch(url,options)
   }
   window.eval(await (await fetch(board+'/board.js')).text())
+  async function openSidebar(link) {
+    sidebar?.close()
+    sidebar = new JSDOM(await (await fetch(board+'/desktop')).text(), {
+      url:link,runScripts:'outside-only',pretendToBeVisual:true,
+    }).window
+    sidebar.AbortController = AbortController
+    sidebar.fetch = window.fetch
+    sidebar.eval(await (await fetch(board+'/desktop.js')).text())
+  }
+  async function expectSidebar(text, count, state='执行中') {
+    const doc = sidebar.document
+    for (let i=0;i<95;i++) {
+      if (doc.getElementById('state').textContent===state &&
+          doc.querySelector('#events li p')?.textContent===text) {
+        assert.equal(doc.querySelectorAll('#events li').length,count)
+        assert(doc.getElementById('ids').textContent.includes(receipt.boardKey))
+        const lag = Date.now()-emitted.get(text)
+        console.log('Sidebar',state,text,'observed within',lag,'ms')
+        assert(lag<10000)
+        return
+      }
+      await sleep(100)
+    }
+    throw Error('Sidebar missed '+text+' · '+doc.getElementById('title').textContent)
+  }
+  await openSidebar(board+'/desktop')
   async function rendered(status,expected) {
     const {document} = window
     for (let i=0;i<80;i++) {
       if (document.querySelector('#summary .badge')?.textContent===status &&
           document.querySelector('#feed details:last-child .excerpt')?.textContent===expected) {
         assert.equal(document.querySelector('#list .picked')?.dataset.id,receipt.boardKey)
-        assert.equal(document.querySelectorAll('#feed details').length,expected===milestone ? 2 : 3)
+        assert.equal(document.querySelectorAll('#feed details').length,expected===milestone ? 2 : 4)
         console.log('Rendered:',status,expected)
         return
       }
@@ -176,6 +210,11 @@ async function check() {
   const live = await snapshot(milestone)
   assert.equal(live.executing,true)
   await rendered('执行中',milestone)
+  await expectSidebar(milestone,2)
+  sidebar.document.getElementById('pin').click()
+  const pinned = sidebar.location.href
+  assert(pinned.endsWith('.'+receipt.boardKey))
+  await openSidebar(pinned)
   const second = await client()
   const report = await second.call('dsh_runs')
   assert.equal(report.entries.length,1)
@@ -185,6 +224,12 @@ async function check() {
   assert.equal(recovered.runId,address.runId)
   assert.equal(recovered.sessionId,sessionId)
   console.log('Reattached during execution at',recovered.asOfSeq)
+  // The Host accepts ordinary progress at most once per minute. Keep both
+  // updates ordinary, then time the UI from emission, excluding this gap.
+  console.log('Waiting for the Host milestone interval before progress 2')
+  await sleep(Math.max(0,emitted.get(milestone)+61500-Date.now()))
+  advance.resolve()
+  await expectSidebar(nextMilestone,3)
   release.resolve()
   const final = await second.call('dsh_wait',{...address,afterAsOfSeq:recovered.asOfSeq,timeoutMs:10000})
   assert.equal(final.status,'COMPLETED',final.stage)
@@ -192,19 +237,30 @@ async function check() {
   const done = await snapshot(summary)
   assert.equal(done.status,'COMPLETED')
   await rendered('运行完成',summary)
-  assert.deepEqual(done.items.map(x=>x.message),[objective,milestone,summary])
-  assert.equal(step,2)
+  await expectSidebar(summary,4,'运行完成')
+  assert.deepEqual(done.items.map(x=>x.message),[objective,milestone,nextMilestone,summary])
+  const wrong = pinned.replace(/#[0-9a-f]{16}/,'#0000000000000000')
+  await openSidebar(wrong)
+  for (let i=0;i<30;i++) {
+    if (sidebar.document.getElementById('title').textContent.includes('未关联')) break
+    await sleep(100)
+  }
+  assert.match(sidebar.document.getElementById('title').textContent,/主机不匹配/)
+  assert.equal(sidebar.document.querySelectorAll('li').length,0)
+  assert.equal(step,3)
   await second.close()
-  console.log('Verified one run and three unique timeline entries. External model calls: 0.')
+  console.log('Verified one run and four unique timeline entries. External model calls: 0.')
 }
 
 let fail
 const failure = new Promise((_,reject)=>{fail=reject})
-const timer = setTimeout(()=>fail(Error('Probe timeout at step '+step)),40000)
+const timer = setTimeout(()=>fail(Error('Probe timeout at step '+step)),105000)
 try { await Promise.race([check(),failure]) }
 finally {
   clearTimeout(timer)
   release.resolve()
+  advance.resolve()
+  sidebar?.close()
   window?.close()
   manager?.stopClients()
   for (const server of servers) {server.close();server.closeAllConnections()}

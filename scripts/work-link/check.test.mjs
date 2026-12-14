@@ -213,3 +213,29 @@ test('isolated MCP entry routes one receipt and refuses a foreign Host home',asy
   assert.deepEqual(JSON.parse((await launch()).stdout),receipt)
   assert.deepEqual(await readPin(state),pin)
 })
+
+test('bounded discovery frees a stalled read without closing the control connection',async ()=>{
+  const {boundedDiscovery}=await import('./link.mjs')
+  const late=Promise.withResolvers()
+  let opened=0,closed=0
+  const report={entries:[{hostInstanceId:host}]}
+  const open=async ()=>{
+    const i=++opened
+    return {hostId:host,manager:{
+      runs:launch=>{assert.equal(launch,false);return i===1?late.promise:report},
+      connection:()=>({currentDescription:()=>({hostInstanceId:host})}),
+      stopClients:()=>closed++,
+    }}
+  }
+  const read=boundedDiscovery(open,host,30)
+  const first=read()
+  assert.equal(first,read())
+  await assert.rejects(first,/timed out/)
+  assert.equal(closed,1)
+  assert.equal(await read(),report)
+  late.resolve(report)
+  assert.equal(opened,2)
+  assert.equal(closed,2)
+  await assert.rejects(boundedDiscovery(open,'other')(),/changed/)
+  assert.equal(closed,3)
+})

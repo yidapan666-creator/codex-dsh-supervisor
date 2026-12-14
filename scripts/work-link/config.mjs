@@ -105,7 +105,8 @@ async function main(command) {
   const contents = JSON.stringify({before,after:digest(after)})
   try { await writeFile(backup,contents,{flag:'wx',mode:0o600}) }
   catch (e) {
-    if (e.code!=='EEXIST' || !(await lstat(backup)).isFile() || await readFile(backup,'utf8')!==contents)
+    if (e.code!=='EEXIST') throw Error('Cannot create config backup ('+e.code+'). Original config unchanged.')
+    if (!(await lstat(backup)).isFile() || await readFile(backup,'utf8')!==contents)
       throw Error('Backup already exists or cannot be created')
   }
   await unchanged()

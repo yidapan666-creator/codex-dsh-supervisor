@@ -39,6 +39,10 @@ async function checkBoard(board, key) {
 async function main([command = 'status', ...args]) {
   if (!['status','recover','mcp','up'].includes(command) || args.length !== (command === 'recover' ? 2 : 0))
     throw Error('Usage: node scripts/work.mjs status | recover SESSION_ID RUN_ID | mcp | up')
+  if (command === 'mcp') {
+    await import('./work-link/entry.mjs')
+    return
+  }
   const profile = JSON.parse(await readFile(join(state, 'work.json'), 'utf8'))
   const { host, board } = route(profile)
   const home = join(state, 'work-home')
@@ -67,15 +71,6 @@ async function main([command = 'status', ...args]) {
     if (await realpath(description.cwd) !== await realpath(root)) throw Error('Wrong Host checkout')
     const gate = await c.ensureGateReady()
     const key = createHash('sha256').update(description.hostInstanceId).digest('hex').slice(0,16)
-    if (command === 'mcp') {
-      c.stopClient()
-      clearTimeout(deadline)
-      for (const name of conflicts) delete process.env[name]
-      process.env.DSH_HOST_URL = host
-      process.env.DSH_HOST_TOKEN_FILE = env.DSH_HOST_TOKEN_FILE
-      await import('../packages/mcp-server/dist/cli.js')
-      return
-    }
     const report = await manager.runs(false)
     if (report.authoritativeSource !== 'DSH_HOST_SESSIONS' || report.unavailableHosts !== 0 ||
         report.sessionErrors?.length !== 0 || report.entries.some(x => x.hostInstanceId !== description.hostInstanceId))
@@ -99,7 +94,7 @@ async function main([command = 'status', ...args]) {
         ({sessionId,runId,requestId,status,stage,asOfSeq}))}))
     try { await checkBoard(board,key) } catch (e) {
       if (command !== 'up' || e.cause?.code !== 'ECONNREFUSED') throw e
-      const child = spawn(process.execPath, ['scripts/board/server.mjs'], {cwd:root, env, detached:true, stdio:'ignore'})
+      const child = spawn(process.execPath, ['scripts/work-link/board.mjs'], {cwd:root, env, detached:true, stdio:'ignore'})
       child.unref()
       for (let i=0;;i++) {
         await sleep(250)
@@ -108,7 +103,13 @@ async function main([command = 'status', ...args]) {
         }
       }
     }
-    console.log('Board verified • ' + board + '/')
+    const linked = await fetch(board + '/api/desktop', {
+      headers: { 'X-DSH-Board': '1' }, signal: AbortSignal.timeout(4500), redirect: 'error',
+    })
+    if (!linked.ok) throw Error('This board does not support the desktop view. Keep the Host running.')
+    const view = await linked.json()
+    if (view.version !== 1 || view.instance !== key) throw Error('Desktop view does not match this Host')
+    console.log('Board verified • ' + board + '/desktop • ' + view.state)
   } finally { c.stopClient() }
 }
 

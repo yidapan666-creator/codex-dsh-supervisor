@@ -180,7 +180,7 @@
 
 ## Work 断线与过期审批如何接手
 
-核验日 2026-12-13
+核验日 2026-12-14
 
 复核日 2027-03-01
 
@@ -194,28 +194,49 @@
 
 - 证据 packages/mcp-server/src/host.ts be3b0458566608a0b21eebfd71a22ce9091fddb331f5976f511dc2e667ac950f
 - 证据 packages/mcp-server/tests/host.spec.ts 9f53d38f8c95f1bfcc21498039256d8d422e31f7784ebd45d55b826f73593734
-- 证据 scripts/work.mjs 80ef1d3d0505b2d847abed3a21d085628d5cd4de69ce1ebf0f0a76ba023525fb
+- 证据 scripts/work.mjs 3994ad6757e1833f39492fe7d5fde35266499dccf18e0995bccfd0e46a74f7f5
 - 证据 scripts/tests/work-reconnect.spec.ts 17dce8159630b4bc9c4b837fb6c28a0c99f8b3754503872641a1ad98c9662a69
 - 证据 scripts/board/server.mjs 0ab8f478647f6c8daa4b203678fa16ec065ffd5c2f2dd5534fb68e6744f9fee8
-- 证据 docs/work-reconnect-zh.md 5c1eac7b21771a8020757208f3fd1ad5f2c62775f5bc45f32110737b5e416b98
+- 证据 docs/work-reconnect-zh.md 025e5307c4294695ceace98fe3aae0aa62197b4ec92f1da2e7712e663cc463da
 
 ## 看板实时进度与只读任务断线验证
 
-核验日 2026-12-13
+核验日 2026-12-14
 
 复核日 2027-03-01
 
 结论 监督端 WAITING 与执行端运行状态分开判断。单个数据源读取超过 12 秒后保留旧记录并标记断线，下一次刷新重连。看板故障不构成重新派发的依据。
 
-依据 隔离 Host 使用两次本地模拟模型响应。首个客户端断开后，第二个客户端在执行中接回同一任务。看板在 jsdom 中从执行中更新为运行完成，下发、进展和交接各一条。未覆盖线上模型、原生 DSH 界面或桌面审批。
+依据 隔离 Host 使用三次本地模拟模型响应。首个客户端断开后，第二个客户端在执行中接回同一任务。看板在 jsdom 中从执行中更新为运行完成，一次下发、两次进展和一次交接。未覆盖线上模型、原生 DSH 界面或桌面审批。
 
 验证 运行 `node scripts/probe-work-live.mjs` 和 `pnpm exec vitest run scripts/tests/work-reconnect.spec.ts scripts/tests/supervision-board.spec.ts`，核对原任务编号、页面文本、超时重连和迟到响应隔离。
 
 失效条件 等待状态语义、看板刷新缓存、模型接口或客户端连接方式变化后重新运行隔离测试。
 
-- 证据 scripts/probe-work-live.mjs 14c5f7a37f58835fa54e59ec8f5911a0ef2acf5480a75b30150d25030a1d0124
+- 证据 scripts/probe-work-live.mjs 0169feb9945da54a94cf913a87af457e9941bf7ca3e9fcdf3985721e2122a123
 - 证据 scripts/board/board.js 4174e1d83f30482690ceb77d38f5898e387d54ec269c0d2109c87239e1ebe618
 - 证据 scripts/board/project.mjs 1a759e96db91da5f9fbb50bea6033e020480239dc2a8d8748e16b653d6c9e9bc
 - 证据 scripts/tests/supervision-board.spec.ts 9b62bdd301cb86dacc846b16df7d5edbbef98da1c5f6ff1014d406ac1ae48c6a
 - 证据 scripts/tests/work-reconnect.spec.ts 17dce8159630b4bc9c4b837fb6c28a0c99f8b3754503872641a1ad98c9662a69
 - 证据 scripts/board/server.mjs 0ab8f478647f6c8daa4b203678fa16ec065ffd5c2f2dd5534fb68e6744f9fee8
+
+## Work 桌面侧栏与任务查询超时
+
+核验日 2026-12-14
+
+复核日 2027-03-01
+
+结论 通过 Work 入口派发时，侧栏用主机与任务短标识匹配新回执。多任务并行时要锁定目标。查询超时保留回执，核对原任务后再决定后续操作。
+
+依据 任务查询使用独立连接，15 秒超时只释放查询连接。测试覆盖查询卡住、迟到响应、换主机、重复派发请求和配置回滚。侧栏只读且不写入原生会话列表。
+
+验证 运行 node --test scripts/work-link/check.test.mjs 和 node scripts/work-link/config.mjs check。切换后还要重新加载客户端，并把实际返回的主机与 status 对照。
+
+失效条件 准入回执、Host 身份、看板投影或 MCP 配置格式变化时重测。
+
+- 证据 scripts/work-link/entry.mjs a19d4d80363b9435424bc8694e328fbf10428c2b1d88e238259c509293c7a92e
+- 证据 scripts/work-link/link.mjs 1128093738ecf2e14a3561e75f83722dfdf598ef18c733b8b2c56f353796f334
+- 证据 scripts/work-link/runtime.mjs 1407944fcc114eef53dded2f1e20b5bee6101c952c3a5a335c239f4ce3e3391c
+- 证据 scripts/work-link/board.mjs f5475f5470dd0f0c81f6ba7cbf2687e5661b863bc65e9a3c5213eb4b45137a65
+- 证据 scripts/work-link/config.mjs 956fdacb98f6e78f160ea851b1720c6905ee89adf1b25e245514c9e3c8e59f98
+- 证据 scripts/work-link/check.test.mjs 51d846d30aefaf382bcdef5cb1772b29092678b030c848a5ea0eb0817c646b8a

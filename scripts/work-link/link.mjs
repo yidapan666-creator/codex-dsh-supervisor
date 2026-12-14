@@ -69,3 +69,35 @@ export function selectSnapshot(host, pin) {
     run:{label:row.label,status:row.status,executing:row.executing===true,verdict:row.verdict,
       missing:row.missing,items:row.items.map(({id,title,message,time})=>({id,title,message,time}))}}
 }
+
+// A hung read must not occupy the control connection or trigger a second admission.
+// Give discovery its own client. Closing it cannot cancel a wait or an approval.
+export function boundedDiscovery(open, hostId, timeoutMs=15000) {
+  let pending
+  return () => {
+    if (pending) return pending
+    let expired = false, client, timer
+    const deadline = new Promise((_,reject)=>{
+      timer = setTimeout(()=>{
+        expired = true
+        reject(Error('DSH Host discovery timed out. Preserve the original receipt and reconcile.'))
+      },timeoutMs)
+    })
+    const read = async () => {
+      const result = await open()
+      client = result.manager
+      if (expired) { client.stopClients(); return }
+      if (result.hostId!==hostId) throw Error('DSH Host changed. Reconnect before discovery.')
+      const report = await client.runs(false)
+      if (client.connection().currentDescription()?.hostInstanceId!==hostId ||
+          report.entries.some(row=>row.hostInstanceId!==hostId)) throw Error('DSH Host changed during discovery.')
+      return report
+    }
+    pending = Promise.race([read(),deadline]).finally(()=>{
+      clearTimeout(timer)
+      pending = undefined
+      client?.stopClients()
+    })
+    return pending
+  }
+}

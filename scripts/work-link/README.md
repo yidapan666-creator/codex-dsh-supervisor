@@ -1,12 +1,16 @@
 # DSH Gate 本机派发与侧栏联调
 
-这份增量用于有本机 Work 接手修复的集成仓库。新文件不改原先的任务协议、审批策略、预算、Host 进程或已有会话。默认看板和 MCP 不会因文件存在而自动切换。先完成上轮版本核对，操作顺序见压缩包中的接手说明。
+在已安装 Work 环境的集成仓库执行。先核对原 Host 的活跃任务，保留原任务回执。切换不会迁移旧会话、审批或模型密钥。
 
 ## 三个入口共用一份设置
 
-- `node scripts/work-link/board.mjs` 使用原有 Work 配置的看板端口，复用原看板的数据源和偏好页面。原看板若仍占用端口，会直接报错。要在确认进程归属后进行看板切换。严禁停止 Host 或重派原任务。此版没有替换 `work.mjs up` 的默认启动命令，重启后需确认实际运行的是新版看板。
-- `node scripts/work-link/entry.mjs` 是由 MCP 客户端启动的 stdio 入口。它校验本机 Work 的端口、会话目录、仓库、插件和 Host 实例，调用原注册逻辑。每次新任务准入成功后才记录 Host 和任务的哈希短标识。显示失败不会改变回执。原有请求的重试不会切换当前关注任务。
+- `node scripts/work.mjs up` 按本机 .dsh-state/work.json 启动 Host 和带侧栏的看板。遇到旧看板占用端口时，保留原 Host，选择空闲的看板端口并重新核对 status。只读查询 dsh_runs 使用独立连接，15 秒超时后可重新查询，不会重复派发。
+- `node scripts/work-link/entry.mjs` 和 `node scripts/work.mjs mcp` 共用 stdio 入口。它校验本机 Work 的端口、会话目录、仓库、插件和 Host 实例，调用原注册逻辑。每次新任务准入成功后才记录 Host 和任务的哈希短标识。显示失败不会改变回执。原有请求的重试不会切换当前关注任务。
 - `node scripts/work-link/config.mjs check` 只读核对客户端配置和新看板。只支持现有单行 TOML 形式。明确保留审批提示和原超时。修改配置前应先确认没有要从旧端接回的活跃任务。使用 `activate` 写入前在原配置旁保存权限 0600 的备份。备份含完整原配置，留在本机，禁止分享。使用 `rollback` 可在新配置未被改动时恢复。更换入口后重载 MCP，旧任务仍须按原 Host 和原编号处理。
+
+## Mac 切换与回滚
+
+确认原 Host 无待接管任务后，在本机终端运行 `scripts/work-link/activate.command`。它先验证服务、看板和新 Host 的密钥配置状态。检查失败时保留原配置。切换成功后重载桌面 MCP，核对 dsh_start_or_connect 返回的主机与 status 一致。检查结果 ready 表示可以准备切换，active 表示配置已指向新入口。用 `scripts/work-link/activate.command rollback` 恢复原配置后也要重载。回滚不要求新 Host 在线。
 
 ## 在 Desktop 内观察
 
