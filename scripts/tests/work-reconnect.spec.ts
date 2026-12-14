@@ -19,6 +19,38 @@ describe('Work reconnect entry', () => {
       expect(() => selectRun({...live,...patch}, 'session', 'run')).toThrow()
     }
   })
+  it('releases a stuck board read, reconnects and ignores a late snapshot', async () => {
+    vi.useFakeTimers()
+    try {
+      let instance = 'first'
+      const describe = () => ({hostInstanceId:instance})
+      const connection = {ensureConnected:describe, currentDescription:describe, ensureGateReady:vi.fn(), listSessions:()=>[]}
+      const empty = {entries:[], sessionErrors:[]}
+      let release!: (value: typeof empty) => void
+      const stuck = new Promise<typeof empty>(resolve => { release = resolve })
+      const runs = vi.fn().mockResolvedValueOnce(empty).mockReturnValueOnce(stuck).mockResolvedValue(empty)
+      const stopClients = vi.fn()
+      const read = source({connection:()=>connection, runs, stopClients}, 'primary')
+      const first = await read()
+      await vi.advanceTimersByTimeAsync(31000)
+      const a = read(), b = read()
+      await vi.advanceTimersByTimeAsync(12001)
+      expect(stopClients).toHaveBeenCalledTimes(1)
+      expect(await a).toEqual({...first, online:false})
+      expect(await b).toEqual(await a)
+      expect(runs).toHaveBeenCalledTimes(2)
+      instance = 'second'
+      await vi.advanceTimersByTimeAsync(3000)
+      const restored = await read()
+      expect(restored.online).toBe(true)
+      expect(restored.instance).not.toBe(first.instance)
+      release(empty)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(await read()).toEqual(restored)
+      expect(runs).toHaveBeenCalledTimes(3)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
   it('invalidates board cache on Host switch and rejects mixed snapshots', async () => {
     let id = 'alpha'
     const describe = () => ({ hostInstanceId:id })

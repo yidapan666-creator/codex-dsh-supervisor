@@ -1,0 +1,219 @@
+// A real local DSH Web Host with scripted, loopback-only chat completions.
+// No user credentials, live Host session store, paid model or repository writes.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { copyFile, cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { JSDOM } from '../.dsh-state/dsh/node_modules/jsdom/lib/api.js'
+import { GatewayManager } from '../packages/mcp-server/dist/gateway.js'
+import { serve, source } from './board/server.mjs'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const dir = await realpath(await mkdtemp(join(tmpdir(), 'gate-reconnect-')))
+const state = join(dir, '.dsh-state')
+const home = join(state, 'work-home')
+const token = randomUUID()
+const env = { PATH: process.env.PATH, HOME: dir, DSH_RUN_JOURNAL_ENABLED:'false' }
+const children = new Set()
+const servers = []
+let manager, window
+async function listen(server) {
+  servers.push(server)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return server.address().port
+}
+function run(args, extra = {}) {
+  const child = spawn(process.execPath, args, {cwd:dir, env:{...env,...extra},stdio:['pipe','pipe','inherit']})
+  children.add(child)
+  child.once('exit', () => children.delete(child))
+  return child
+}
+async function client() {
+  const proc = run(['scripts/work.mjs','mcp'])
+  const lines = createInterface({input:proc.stdout})[Symbol.asyncIterator]()
+  let next = 0
+  const send = msg => proc.stdin.write(JSON.stringify({jsonrpc:'2.0',...msg})+'\n')
+  async function rpc(method,params) {
+    const id = ++next
+    send({id,method,params})
+    for (;;) {
+      const line = await lines.next()
+      assert(!line.done, 'Client closed during '+method)
+      const response = JSON.parse(line.value)
+      if (response.id !== id) continue
+      if (response.error) throw Error(response.error.message)
+      return response.result
+    }
+  }
+  await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'live-check',version:'1'}})
+  send({method:'notifications/initialized'})
+  return {
+    async close() {
+      const exited = once(proc,'exit')
+      proc.kill()
+      await exited
+    },
+    async call(name,args={}) {
+      const result = await rpc('tools/call',{name,arguments:args})
+      if (result.isError) throw Error(name+' '+result.content[0].text.slice(0,360))
+      return result.structuredContent ?? JSON.parse(result.content[0].text)
+    },
+  }
+}
+
+const release = Promise.withResolvers()
+let step = 0
+const milestone = 'Offline test milestone'
+const summary = 'Offline test handoff'
+async function fixture(req,res) {
+  assert.equal(req.method,'POST')
+  assert(req.url.endsWith('/chat/completions'))
+  let body = ''
+  for await (const chunk of req) body += chunk
+  const {messages,model} = JSON.parse(body)
+  const prompt = messages.find(m=>m.role==='user' && typeof m.content==='string' && m.content.includes('<dsh-supervised-task>'))
+  assert(prompt,'Missing task packet')
+  const {sessionId,runId,completionToken} = JSON.parse(prompt.content.split('<dsh-supervised-task>')[1].split('</dsh-supervised-task>')[0])
+  const i = ++step
+  assert(i<=2,'Unexpected additional completion')
+  if (i===2) await release.promise
+  const name = i===1 ? 'supervisor_progress' : 'supervisor_handoff'
+  const args = i===1 ? {sessionId,runId,phase:'verifying',milestone,nextAction:'Check reconnect',needsSupervisor:false}
+    : {sessionId,runId,completionToken,status:'completed',stage:'offline-reconnect',summary,files:[],verification:[],artifacts:[]}
+  const delta = {tool_calls:[{index:0,id:'call_'+i,type:'function',function:{name,arguments:JSON.stringify(args)}}]}
+  res.writeHead(200,{'Content-Type':'text/event-stream'})
+  for (const [part,finish_reason] of [[{role:'assistant'},null],[delta,null],[{},'tool_calls']]) {
+    const frame = {id:'local-'+i,object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model,
+      choices:[{index:0,delta:part,finish_reason}]}
+    res.write('data: '+JSON.stringify(frame)+'\n\n')
+  }
+  res.end('data: [DONE]\n\n')
+}
+
+async function check() {
+  for (const sub of [home,join(state,'host'),join(dir,'scripts'),join(dir,'project')]) await mkdir(sub,{recursive:true})
+  await symlink(join(root,'packages'),join(dir,'packages'))
+  await copyFile(join(root,'scripts/work.mjs'),join(dir,'scripts/work.mjs'))
+  await cp(join(root,'.dsh-state/work-home/profiles'),join(home,'profiles'),{recursive:true,verbatimSymlinks:true})
+  await writeFile(join(state,'host/auth.token'),token,{mode:0o600})
+  const modelPort = await listen(createServer((req,res)=>fixture(req,res).catch(e=>{res.writeHead(400).end();fail(e)})))
+  const reservation = createServer()
+  const hostPort = await listen(reservation)
+  await new Promise(resolve=>reservation.close(resolve))
+  const host = 'http://127.0.0.1:'+hostPort
+  await writeFile(join(state,'host/http-127.0.0.1-'+hostPort+'.pid'),JSON.stringify({url:host,dshHome:home}))
+  const web = run([join(root,'.dsh-state/dsh/apps/cli/lib/bin.js'),'web','--host','127.0.0.1','--port',String(hostPort),'--no-open'],
+    {CHOKIDAR_USEPOLLING:'1',DSH_HOME:home,DSH_GATE_RUNTIME_STATE_DIR:state,DSH_HOST_TOKEN:token,
+     DEEPSEEK_API_KEY:'local-test-only',DEEPSEEK_BASE_URL:'http://127.0.0.1:'+modelPort})
+  web.stdout.resume()
+  for (let i=0;;i++) {
+    if (web.exitCode!==null || i===80) throw Error('Test Host failed to start')
+    try { await fetch(host,{signal:AbortSignal.timeout(500)}); break } catch { await sleep(100) }
+  }
+  manager = GatewayManager.fromEnvironment({...env,DSH_HOST_URL:host,DSH_HOST_TOKEN:token})
+  const boardPort = await listen(serve([source(manager,'probe')],join(dir,'preferences.json')))
+  await writeFile(join(state,'work.json'),JSON.stringify({hostPort,boardPort}))
+  const first = await client()
+  const {sessionId} = await first.call('dsh_start_or_connect',{cwd:join(dir,'project')})
+  const objective = 'Offline reconnect fixture'
+  const {projectDigest} = await first.call('dsh_prepare',{sessionId,objective,maxDirectChildren:0})
+  const requestId = randomUUID()
+  const receipt = await first.call('dsh_task',{sessionId,requestId,objective,projectDigest,
+    supervisionMode:'delegated',writerMode:'read_only',authority:{maxDirectChildren:0}})
+  assert.equal(receipt.requestId,requestId)
+  const address = {sessionId,runId:receipt.runId}
+  await first.close()
+  console.log('First client disconnected after one admission')
+  const board = 'http://127.0.0.1:'+boardPort
+  const page = await fetch(board)
+  window = new JSDOM(await page.text(),{
+    url:board+'/#run='+receipt.boardKey,runScripts:'outside-only',pretendToBeVisual:true,
+  }).window
+  window.AbortSignal = AbortSignal
+  window.fetch = (path,options) => {
+    const url = new URL(path,board)
+    assert.equal(url.origin,board)
+    return fetch(url,options)
+  }
+  window.eval(await (await fetch(board+'/board.js')).text())
+  async function rendered(status,expected) {
+    const {document} = window
+    for (let i=0;i<80;i++) {
+      if (document.querySelector('#summary .badge')?.textContent===status &&
+          document.querySelector('#feed details:last-child .excerpt')?.textContent===expected) {
+        assert.equal(document.querySelector('#list .picked')?.dataset.id,receipt.boardKey)
+        assert.equal(document.querySelectorAll('#feed details').length,expected===milestone ? 2 : 3)
+        console.log('Rendered:',status,expected)
+        return
+      }
+      await sleep(100)
+    }
+    throw Error('Missing rendered state: '+status+' '+document.getElementById('live').textContent+' '+document.getElementById('summary').textContent.slice(0,90))
+  }
+  async function snapshot(expected) {
+    for (let i=0;i<5;i++) {
+      const response = await fetch(board+'/api/runs',{headers:{'X-DSH-Board':'1'},signal:AbortSignal.timeout(4200)})
+      const [data] = await response.json()
+      assert(data.online && !data.partial,'Board disconnected or partial')
+      assert.equal(data.runs.length,1)
+      const [row] = data.runs
+      assert.equal(row.id,receipt.boardKey)
+      assert(!JSON.stringify(row).includes(token))
+      console.log('Board:',row.executing?'RUNNING':row.status,row.items.map(x=>x.title))
+      if (row.items.at(-1).message===expected && (expected!==summary || row.status==='COMPLETED')) return row
+      await sleep(2600)
+    }
+    throw Error('Board missed '+expected+' at fixture step '+step)
+  }
+  const live = await snapshot(milestone)
+  assert.equal(live.executing,true)
+  await rendered('执行中',milestone)
+  const second = await client()
+  const report = await second.call('dsh_runs')
+  assert.equal(report.entries.length,1)
+  assert.equal(report.entries[0].requestId,requestId)
+  const recovered = await second.call('dsh_recover',address)
+  assert.equal(recovered.recovery.kind,'REATTACHED')
+  assert.equal(recovered.runId,address.runId)
+  assert.equal(recovered.sessionId,sessionId)
+  console.log('Reattached during execution at',recovered.asOfSeq)
+  release.resolve()
+  const final = await second.call('dsh_wait',{...address,afterAsOfSeq:recovered.asOfSeq,timeoutMs:10000})
+  assert.equal(final.status,'COMPLETED',final.stage)
+  assert(final.asOfSeq>recovered.asOfSeq)
+  const done = await snapshot(summary)
+  assert.equal(done.status,'COMPLETED')
+  await rendered('运行完成',summary)
+  assert.deepEqual(done.items.map(x=>x.message),[objective,milestone,summary])
+  assert.equal(step,2)
+  await second.close()
+  console.log('Verified one run and three unique timeline entries. External model calls: 0.')
+}
+
+let fail
+const failure = new Promise((_,reject)=>{fail=reject})
+const timer = setTimeout(()=>fail(Error('Probe timeout at step '+step)),40000)
+try { await Promise.race([check(),failure]) }
+finally {
+  clearTimeout(timer)
+  release.resolve()
+  window?.close()
+  manager?.stopClients()
+  for (const server of servers) {server.close();server.closeAllConnections()}
+  await Promise.all([...children].map(async proc=>{
+    const exited = once(proc,'exit')
+    proc.kill()
+    const force = setTimeout(()=>proc.kill('SIGKILL'),1500)
+    await exited
+    clearTimeout(force)
+  }))
+  await rm(dir,{force:true,recursive:true,maxRetries:2})
+}

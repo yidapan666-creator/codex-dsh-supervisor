@@ -134,14 +134,17 @@ export function projectRun(snapshot, row, history = row.executionAuthority?.deci
     const label = {met:'已满足',unmet:'未满足',unknown:'待确认'}[claims.get(ref)] ?? '尚未报告'
     return {ref, text:clean(condition,512), claim:label}
   }))
+  // WAITING is the supervisor's instruction. The Root can still be working.
   const status = row.status
+  const executing = status === 'WAITING' && row.stage === 'running' && row.workerState === 'RUNNING'
+    && !['AWAITING_GRANT','AWAITING_REVIEW','PAUSED','EXPIRED','RESTARTED'].includes(row.executionAuthority?.status)
   const total = [...samples.values()].reduce((s,v) => s + Object.values(v).reduce((a,b) => a+b, 0), 0)
   const reviews = items.filter(x => x.id.startsWith('d') && x.sender === 'codex').length
   const limited = (history?.droppedCount ?? 0) + (history?.remainingCount ?? 0) + (history?.startedAfterGeneration ?? 0)
   return {
     id: hash(row.hostInstanceId + ':' + row.runId), label: clean(packet.objective, 80),
     ...(plan ? {profile:plan.profile, rootRoute:plan.root.model+' · '+plan.root.effort} : {}),
-    criteria, status, mode: packet.supervisionMode ?? 'legacy', updated: Math.max(events.at(-1)?.time ?? 0, items.at(-1)?.time ?? 0),
+    criteria, status, executing, mode: packet.supervisionMode ?? 'legacy', updated: Math.max(events.at(-1)?.time ?? 0, items.at(-1)?.time ?? 0),
     verdict: items.findLast(i => i.title === actions.record_review && i.sender === 'codex')?.message ?? null,
     reviews: history?.recording === 'RECORDED' ? reviews : null, rootTokens: samples.size ? total : null,
     missing: limited + Math.max(0, items.length - 100), historyUnavailable: !!row.executionAuthorityWarning || history?.recording === 'NOT_RECORDED' || (!!packet.executionReviewContract && !history),

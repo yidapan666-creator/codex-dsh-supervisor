@@ -174,9 +174,9 @@
 - 证据 packages/mcp-server/src/chat-preferences.ts 7fb965174e962f6a1af0f3f31a0ee6332fdc1246cc3493970f312c8a7d4cf01e
 - 证据 packages/mcp-server/tests/chat-preferences.spec.ts 9e3a971caef18ce40374e17175bbfda8b4d1dea11e92be87b9d4af75bf340f50
 - 证据 scripts/chat-preferences.mjs 0a5fb235c931ecf137bbd116a85d02fc9775ea189aa1eecb23d15fd33e730fe8
-- 证据 scripts/board/server.mjs 2cf3f0a7f32d8f7321ca8cc8954a9592f5f5652e6f76b025a43bf3e5e20d2744
+- 证据 scripts/board/server.mjs 0ab8f478647f6c8daa4b203678fa16ec065ffd5c2f2dd5534fb68e6744f9fee8
 - 证据 scripts/board/reasoning.js 69ea34cdd6322bd5c492a1e24d66d98cb5f9d02b786571c0277002b680739311
-- 证据 scripts/tests/supervision-board.spec.ts 32d1dcefe8f324e37b85f71d58c976b2e053d64b0b03b991b4f69af308664853
+- 证据 scripts/tests/supervision-board.spec.ts 9b62bdd301cb86dacc846b16df7d5edbbef98da1c5f6ff1014d406ac1ae48c6a
 
 ## Work 断线与过期审批如何接手
 
@@ -186,7 +186,7 @@
 
 结论 已配置 Work 入口时，先用 node scripts/work.mjs status 看服务标识和任务编号。只使用原 sessionId 和 runId 执行 recover。空服务不能证明旧任务未执行。ChatGPT 桌面审批由客户端处理，不能用 Gate 的审批接口代替。
 
-依据 断线清除内存中的请求，Host 重推仍有效的审批和问题。过期回执与迟到的结束事件只能清除对应请求。独立客户端实测能从同一个空会话读回项目上下文，未执行模型任务。
+依据 断线清除内存中的请求，Host 重推仍有效的审批和问题。过期回执与迟到的结束事件只能清除对应请求。独立客户端已在执行中接回同一只读任务，另见看板验证记录。
 
 验证 运行 node scripts/work.mjs status 和 pnpm exec vitest run packages/mcp-server/tests/host.spec.ts scripts/tests/work-reconnect.spec.ts，核对身份变化、重连、重复点击和过期回执。
 
@@ -195,6 +195,27 @@
 - 证据 packages/mcp-server/src/host.ts be3b0458566608a0b21eebfd71a22ce9091fddb331f5976f511dc2e667ac950f
 - 证据 packages/mcp-server/tests/host.spec.ts 9f53d38f8c95f1bfcc21498039256d8d422e31f7784ebd45d55b826f73593734
 - 证据 scripts/work.mjs 80ef1d3d0505b2d847abed3a21d085628d5cd4de69ce1ebf0f0a76ba023525fb
-- 证据 scripts/tests/work-reconnect.spec.ts be451e2763c881f8ece2314b7f0aa23fc4cfe0eaeb13fd32a906d0f24571b0a8
-- 证据 scripts/board/server.mjs 2cf3f0a7f32d8f7321ca8cc8954a9592f5f5652e6f76b025a43bf3e5e20d2744
-- 证据 docs/work-reconnect-zh.md 3e78c161f3c99952686ff03e8d8c412fe1bc4c1f6d39d3e0d8180d1b26a3f09f
+- 证据 scripts/tests/work-reconnect.spec.ts 17dce8159630b4bc9c4b837fb6c28a0c99f8b3754503872641a1ad98c9662a69
+- 证据 scripts/board/server.mjs 0ab8f478647f6c8daa4b203678fa16ec065ffd5c2f2dd5534fb68e6744f9fee8
+- 证据 docs/work-reconnect-zh.md 5c1eac7b21771a8020757208f3fd1ad5f2c62775f5bc45f32110737b5e416b98
+
+## 看板实时进度与只读任务断线验证
+
+核验日 2026-12-13
+
+复核日 2027-03-01
+
+结论 监督端 WAITING 与执行端运行状态分开判断。单个数据源读取超过 12 秒后保留旧记录并标记断线，下一次刷新重连。看板故障不构成重新派发的依据。
+
+依据 隔离 Host 使用两次本地模拟模型响应。首个客户端断开后，第二个客户端在执行中接回同一任务。看板在 jsdom 中从执行中更新为运行完成，下发、进展和交接各一条。未覆盖线上模型、原生 DSH 界面或桌面审批。
+
+验证 运行 `node scripts/probe-work-live.mjs` 和 `pnpm exec vitest run scripts/tests/work-reconnect.spec.ts scripts/tests/supervision-board.spec.ts`，核对原任务编号、页面文本、超时重连和迟到响应隔离。
+
+失效条件 等待状态语义、看板刷新缓存、模型接口或客户端连接方式变化后重新运行隔离测试。
+
+- 证据 scripts/probe-work-live.mjs 14c5f7a37f58835fa54e59ec8f5911a0ef2acf5480a75b30150d25030a1d0124
+- 证据 scripts/board/board.js 4174e1d83f30482690ceb77d38f5898e387d54ec269c0d2109c87239e1ebe618
+- 证据 scripts/board/project.mjs 1a759e96db91da5f9fbb50bea6033e020480239dc2a8d8748e16b653d6c9e9bc
+- 证据 scripts/tests/supervision-board.spec.ts 9b62bdd301cb86dacc846b16df7d5edbbef98da1c5f6ff1014d406ac1ae48c6a
+- 证据 scripts/tests/work-reconnect.spec.ts 17dce8159630b4bc9c4b837fb6c28a0c99f8b3754503872641a1ad98c9662a69
+- 证据 scripts/board/server.mjs 0ab8f478647f6c8daa4b203678fa16ec065ffd5c2f2dd5534fb68e6744f9fee8

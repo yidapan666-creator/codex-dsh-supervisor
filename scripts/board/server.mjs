@@ -28,7 +28,7 @@ async function decisions(c, row) {
 export function source(manager, name) {
   let last = {name, online: false, runs: []}
   let signature, full = 0, pending, until = 0
-  async function refresh() {
+  async function refresh(signal) {
     const c = manager.connection()
     const description = await c.ensureConnected()
     const instance = description?.hostInstanceId
@@ -39,11 +39,14 @@ export function source(manager, name) {
     const key = JSON.stringify(sessions.map(s => [s.sessionId,s.updatedAt,s.running]))
     if (instance === last.instance && key === signature && !sessions.some(s => s.running) && last.online && !last.partial &&
         last.runs.every(r => r.mode === 'legacy' || (!r.historyUnavailable && ['COMPLETED','FAILED'].includes(r.status) && r.verdict)) && Date.now()-full < 30000) return last
+    signal.throwIfAborted()
     const report = await manager.runs(false)
+    signal.throwIfAborted()
     if (report.unavailableHosts) throw new Error('offline')
     const runs = []
     let partial = report.sessionErrors.length > 0
     for (const row of report.entries) {
+      signal.throwIfAborted()
       try {
         const snapshot = c.cachedSession(row.sessionId)
         if (!snapshot || snapshot.hostInstanceId !== row.hostInstanceId) { partial = true; continue }
@@ -59,6 +62,7 @@ export function source(manager, name) {
     }
     if (instance && c.currentDescription()?.hostInstanceId !== description.hostInstanceId)
       throw Error('Host changed during refresh')
+    signal.throwIfAborted()
     signature = key
     full = Date.now()
     return {name, instance, online: true, partial, runs}
@@ -66,8 +70,22 @@ export function source(manager, name) {
   return async () => {
     if (pending) return pending
     if (Date.now() < until) return last
-    pending = refresh().then(data => last = data, () => last = {...last, online:false})
-      .finally(() => { pending = null; until = Date.now()+2400 })
+    // The browser may disconnect while a shared Host RPC is still pending.
+    // Bound each source independently and prevent late reads changing its cache.
+    const controller = new AbortController()
+    let timer
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(controller.signal.reason)
+      }, 12000)
+    })
+    pending = Promise.race([refresh(controller.signal), timeout])
+      .then(data => last = data, () => {
+        if (controller.signal.aborted) manager.stopClients()
+        return last = {...last, online:false}
+      })
+      .finally(() => { clearTimeout(timer); pending = null; until = Date.now()+2400 })
     return pending
   }
 }

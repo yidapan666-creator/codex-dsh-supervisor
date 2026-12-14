@@ -9,6 +9,15 @@ import { serve, source } from '../board/server.mjs'
 
 const row = { hostInstanceId: 'fake', sessionId: packet.sessionId, runId: packet.runId, status:'WAITING', asOfSeq: 1 }
 describe('local collaboration board', () => {
+  it('distinguishes a running Root from idle, paused, pending approval and child settlement', () => {
+    const snapshot = state(initial())
+    const project = (patch = {}) => projectRun(snapshot, {...row,stage:'running',workerState:'RUNNING',...patch})
+    expect(project()).toMatchObject({status:'WAITING',executing:true})
+    for (const patch of [{workerState:'IDLE'}, {workerState:'UNKNOWN'}, {stage:'children-running'},
+      {status:'APPROVAL_REQUIRED'}, {executionAuthority:{status:'PAUSED'}}, {status:'COMPLETED'}]) {
+      expect(project(patch).executing).toBe(false)
+    }
+  })
   it('shows prepared routes and recommendations without exposing private headers or claiming backend identity',()=>{
     const modelPlan = resolvePlan(requestedPlan({reason:'Compare estimates'}),{groups:[{id:'deepseek-official',
       models:[{id:'deepseek-v4-flash',reasoning:{efforts:[{id:'high'}]}}]}]})

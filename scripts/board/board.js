@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id)
 const esc = s => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const names = {codex:'Codex',root:'DSH Root',gate:'Gate',review:'审查通道',both:'双方'}
 const statusText = {COMPLETED:'运行完成',FAILED:'运行失败',ESCALATION_REQUIRED:'需升级处理',WAITING:'等待中',APPROVAL_REQUIRED:'待批准',SUPERVISOR_REQUIRED:'待监督',RUNNING:'执行中',QUESTION_REQUIRED:'待答复'}
-const state = r => statusText[r.status] ?? r.status
+const state = r => r.executing ? statusText.RUNNING : statusText[r.status] ?? r.status
 const clock = ms => ms ? new Date(ms).toLocaleTimeString('zh-CN',{hour12:false}) : '时间未记录'
 const date = ms => ms ? new Date(ms).toLocaleDateString('zh-CN') : ''
 const steps = [
