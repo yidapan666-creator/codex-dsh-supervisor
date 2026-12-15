@@ -21,7 +21,7 @@
 ## 离线回归
 
 ```sh
-node --test scripts/work-link/check.test.mjs
+node --test scripts/work-link/*.test.mjs
 ```
 
 使用 Node 24，测试不需要模型密钥。另附 `node scripts/work-link/browser-check.mjs`，需要本地已安装 Playwright 和 Chromium，也可通过 CHROMIUM_BIN 指定可执行文件。浏览器检查使用模拟回执和快照，不能替代真实 Desktop 联验。

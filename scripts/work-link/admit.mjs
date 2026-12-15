@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { reserve,transact } from './budget.mjs'
+import { readLedger,reserve,transact } from './budget.mjs'
 
 // Run gateway validation before charging. Recheck the quote inside the SQLite
 // transaction immediately before invoking the sole Work Host transport.
@@ -13,7 +13,7 @@ export function gateAdmissions(connection,dir) {
     return state.submit(()=>send(wire))
   }
   return async(order,task)=>{
-    const quote=transact(dir,rows=>reserve([...rows],order))
+    const quote=reserve(readLedger(dir),order)
     const submit=async perform=>{
       const fresh=transact(dir,rows=>{
         const exists=rows.some(x=>x.id===quote.id)

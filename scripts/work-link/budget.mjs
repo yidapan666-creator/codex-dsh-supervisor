@@ -25,14 +25,24 @@ export function verified(b) {
 }
 
 // Transactions only span local synchronous operations. Never hold a lock across Host I/O.
+export const readLedger=dir=>transact(dir)
 export function transact(dir,fn) {
   const path=join(realpathSync(dir),'work-budget.sqlite')
-  try{closeSync(openSync(path,'wx',0o600))}catch(e){if(e.code!=='EEXIST')throw e}
-  const st=lstatSync(path)
+  if(fn){
+    try{closeSync(openSync(path,'wx',0o600))}catch(e){if(e.code!=='EEXIST')throw e}
+  }
+  const st=lstatSync(path,{throwIfNoEntry:false})
+  if(!st&&!fn)return []
   if(!st.isFile()||st.nlink!==1||(st.mode&0o077))throw Error('Unsafe Work budget file')
-  const db=new DatabaseSync(path)
+  const db=new DatabaseSync(path,{readOnly:!fn})
   try {
-    db.exec('PRAGMA busy_timeout=4000; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+    db.exec('PRAGMA busy_timeout=4000')
+    // A reader may see the new file before its first writer creates the table.
+    if(!fn){
+      if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get())return []
+      return db.prepare('SELECT body FROM runs').all().map(row=>JSON.parse(row.body))
+    }
+    db.exec('BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, body TEXT NOT NULL)')
     const before=new Map(db.prepare('SELECT id,body FROM runs').all().map(x=>[x.id,x.body]))
     const rows=[...before.values()].map(x=>JSON.parse(x))
     const result=fn(rows)

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { transact, reserve, today, reconcile, dailyLimit, tiers, verified } from './budget.mjs'
+import { readLedger, transact, reserve, today, reconcile, dailyLimit, tiers, verified } from './budget.mjs'
 import { summary, level, page } from './budget-report.mjs'
 import { anomaly, wireBudget, applyGuard } from './guard.mjs'
 
@@ -185,4 +185,28 @@ test('changing text, empty steps, and different tool arguments never count as a 
     {type:'step/end',seq:3*step+3,data}]
   }).flat()
   for(const k of ['text','empty','tool'])assert.equal(anomaly(events(k),0),undefined)
+})
+
+test('readers see committed balances during a reservation without taking a writer lock',async t=>{
+  const dir=await temp(t)
+  assert.deepEqual(readLedger(dir),[])
+  await assert.rejects(stat(join(dir,'work-budget.sqlite')),{code:'ENOENT'})
+  transact(dir,rows=>reserve(rows,order()))
+  transact(dir,rows=>{
+    rows[0].used=42
+    assert.equal(readLedger(dir)[0].used,0)
+  })
+  assert.equal(readLedger(dir)[0].used,42)
+})
+test('reports include off-screen retries in original totals and isolate unrelated groups',()=>{
+  const rows=[]
+  reserve(rows,order())
+  const first={...rows[0],started:1,closed:2,used:950}
+  const other=Array.from({length:100},(_,i)=>({...first,started:3+i,group:'other',used:12}))
+  const last={...rows[0],started:105,used:50,limit:100}
+  const {tasks}=summary([first,...other,last])
+  assert.equal(tasks.length,100)
+  assert.equal(tasks[0].originalUsed,1000)
+  assert.equal(tasks[0].originalAvailable,last.cap-1050)
+  assert.equal(tasks[1].originalUsed,1200)
 })

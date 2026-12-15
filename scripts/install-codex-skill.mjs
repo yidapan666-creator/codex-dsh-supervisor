@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readdir, readlink, rename, rm, symlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -13,9 +13,10 @@ function usage() {
     'Install the dsh-gate Codex supervisor skill into an explicit personal skill directory.',
     '',
     'Usage:',
-    '  pnpm skill:install -- --target /absolute/path/to/skills [--force]',
+    '  pnpm skill:install -- --target /absolute/path/to/skills [--force] [--link]',
     '',
     'The destination is <target>/codex-dsh-supervisor.',
+    '--link uses a symlink to this checkout instead of a separate copy. Keep the checkout in place.',
     '--force replaces an existing install and preserves it outside the discoverable skills directory.',
   ].join('\n')
 }
@@ -23,10 +24,15 @@ function usage() {
 export function parseArgs(argv) {
   let target
   let force = false
+  let link = false
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index]
     if (argument === '--') continue
     if (argument === '--help') return { help: true, force }
+    if (argument === '--link') {
+      link = true
+      continue
+    }
     if (argument === '--force') {
       force = true
       continue
@@ -40,7 +46,7 @@ export function parseArgs(argv) {
   }
   if (target === undefined) throw new Error('--target is required; dsh-gate never guesses or writes a global skill directory')
   if (!target.startsWith('/')) throw new Error('--target must be an absolute directory path')
-  return { help: false, force, target: resolve(target) }
+  return { help: false, force, link, target: resolve(target) }
 }
 
 export function backupDirectoryFor(target) {
@@ -53,13 +59,14 @@ export async function migrateLegacyBackups(target) {
     if (error?.code === 'ENOENT') return []
     throw error
   })
-  const legacy = entries.filter(entry => entry.isDirectory() && entry.name.startsWith(`${SKILL_NAME}.backup-`))
+  const legacy = entries.filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && entry.name.startsWith(`${SKILL_NAME}.backup-`))
   if (legacy.length === 0) return []
   const backupDirectory = backupDirectoryFor(target)
   await mkdir(backupDirectory, { recursive: true, mode: 0o700 })
   const moved = []
   for (const entry of legacy) {
-    const destination = join(backupDirectory, entry.name)
+    let destination = join(backupDirectory, entry.name)
+    if (await exists(destination)) destination = join(await mkdtemp(join(backupDirectory, 'legacy-')), entry.name)
     await rename(join(target, entry.name), destination)
     moved.push(destination)
   }
@@ -84,7 +91,12 @@ async function main() {
   }
   await mkdir(options.target, { recursive: true })
   const destination = join(options.target, SKILL_NAME)
+  if (destination === source) throw new Error('The source skills directory cannot be the install target')
   const installed = await exists(destination)
+  if (options.link && installed && (await lstat(destination)).isSymbolicLink() && await readlink(destination) === source) {
+    await migrateLegacyBackups(options.target)
+    return
+  }
   if (installed && !options.force) {
     throw new Error(`${destination} already exists; inspect it, then rerun with --force to preserve-and-replace it`)
   }
@@ -94,7 +106,8 @@ async function main() {
   const staged = join(stagingRoot, SKILL_NAME)
   let backup
   try {
-    await cp(source, staged, { recursive: true, errorOnExist: true })
+    if (options.link) await symlink(source, staged, 'dir')
+    else await cp(source, staged, { recursive: true, errorOnExist: true })
     if (installed) {
       const backupDirectory = backupDirectoryFor(options.target)
       await mkdir(backupDirectory, { recursive: true, mode: 0o700 })

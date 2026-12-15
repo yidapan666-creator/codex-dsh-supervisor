@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { root,dir } from './runtime.mjs'
 import { readIndex } from './delivery.mjs'
 import { corpus } from './notes.mjs'
-import { transact } from './budget.mjs'
+import { readLedger } from './budget.mjs'
 import { digest } from './link.mjs'
 const run=promisify(execFile)
 const command=async(file,args,cwd)=>(await run(file,args,{cwd,timeout:6000,maxBuffer:1024*1024})).stdout.trimEnd()
@@ -38,7 +38,7 @@ async function listTrees(base,state,active) {
 }
 
 export async function health(base=root,state=dir) {
-  const rows=transact(state,rs=>rs)
+  const rows=readLedger(state)
   const active=rows.some(r=>!r.closed)
   const memory=await corpus(base)
   const areas=['work-home/sessions','work-home/storages','tasks','logs','Deliveries','work-budget.sqlite']

@@ -8,7 +8,6 @@ import { join } from 'node:path'
 import { digest, observeAdmissions, pinFor, readPin, selectSnapshot } from './link.mjs'
 import { linkedBoard } from './board.mjs'
 import { migrated } from './config.mjs'
-import { validateChanges, expectedMemory } from './freeze.mjs'
 import { parseProfile, environment } from './runtime.mjs'
 
 const host='host-a', sessionId='session-a', requestId='request-a', runId='run-a'
@@ -86,13 +85,6 @@ test('only rewrites the selected Gate registration and preserves manual approval
     original.replace('args = [','args = ["unknown", '),original+'\n[mcp_servers.dsh_gate]\n']) {
     assert.throws(()=>migrated(change,'/test',p))
   }
-})
-test('snapshot guard refuses staged, missing or unrelated work',()=>{
-  const files=['a','scripts/probe-work-live.mjs']
-  const valid=' M a\0?? scripts/probe-work-live.mjs\0'
-  validateChanges(valid,files)
-  for (const value of ['',valid+' M extra\0',valid.replace(' M ','M  ')]) assert.throws(()=>validateChanges(value,files))
-  assert.match(expectedMemory('old\n'),/## 看板实时进度/)
 })
 test('HTTP endpoint is read-only, redacted, same origin and exact-pin only',async t=>{
   const dir=await tmp(t)

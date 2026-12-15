@@ -1,5 +1,4 @@
-import { route } from './routing.mjs'
-import { runFacts, recommend, checkDelivery } from './insights.mjs'
+import { runFacts, route, recommend, checkDelivery } from './insights.mjs'
 import { gateAdmissions } from './admit.mjs'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -8,7 +7,7 @@ import { taskPacketEntries } from '../../packages/mcp-server/dist/fold.js'
 import { readPreferences } from '../../packages/mcp-server/dist/chat-preferences.js'
 import { join } from 'node:path'
 import { digest } from './link.mjs'
-import { keyOf, selectTier, today, totals, identify, reconcile, transact } from './budget.mjs'
+import { keyOf, selectTier, today, totals, identify, reconcile, readLedger, transact } from './budget.mjs'
 import { publish } from './budget-report.mjs'
 
 const prefs=dir=>readPreferences(join(dir,'chat-preferences.json')).saved
@@ -19,7 +18,7 @@ export async function syncLedger(manager,dir,hostId) {
   const report=await manager.runs(false)
   if(report.authoritativeSource!=='DSH_HOST_SESSIONS'||report.unavailableHosts!==0||report.sessionErrors?.length!==0||
     report.entries.some(e=>e.hostInstanceId!==hostId))throw Error('Incomplete Host discovery. Do not dispatch.')
-  const known=transact(dir,rows=>new Map(rows.map(r=>[r.id,r])))
+  const known=new Map(readLedger(dir).map(r=>[r.id,r]))
   const observations=[]
   for(const e of report.entries){
     const id=keyOf(e.sessionId,e.requestId)
@@ -94,22 +93,22 @@ export function wireBudget(manager,dir,hostId,launch=watch) {
     const result=await prepare({...input,maxDirectChildren})
     await syncLedger(manager,dir,hostId)
     const {cwd}=await manager.connection().refreshSession(input.sessionId)
-    const limits=transact(dir,rows=>{
-      const {exact,candidates}=identify(rows,cwd,input.objective,input.sessionId)
-      const first=exact[0]
-      const group=first&&totals(rows.filter(r=>r.group===first.group))
-      return {recommendation:recommend(input.objective),tier:tier.name,runCeiling:tier.tokens,maxDirectChildren,minutes:tier.minutes,
-        defaultTokens:Math.min(saved?.maxTokens??tier.tokens,tier.tokens),
-        daily:today(rows),recentTasks:candidates.map(id=>{
-          const list=rows.filter(r=>r.group===id)
-          const last=list.at(-1)
-          return {id,run:last.run?.slice(0,8),sameSession:last.sid===input.sessionId,status:last.status,
-            remaining:Math.max(0,last.cap-totals(list).committed)}
-        }),original:first&&{id:first.group,limit:first.cap,...group},
-        report:join(dir,'work-tokens.html'),
-        instructions:'Use a separate context line [work-task:new] for independent work or [work-task:originalId] for rework even across sessions. Choose from recentTasks using the original receipt. Never ask the user for JSON. Never increase budget on retry. At 50% check progress, 70% stop optional work, 90% finish handoff.'}
-    })
-    return {...result,workBudget:limits}
+    const rows=readLedger(dir)
+    const groups=Map.groupBy(rows,r=>r.group)
+    const {exact,candidates}=identify(rows,cwd,input.objective,input.sessionId)
+    const first=exact[0]
+    const group=first&&totals(groups.get(first.group))
+    const workBudget={recommendation:recommend(input.objective),tier:tier.name,runCeiling:tier.tokens,maxDirectChildren,minutes:tier.minutes,
+      defaultTokens:Math.min(saved?.maxTokens??tier.tokens,tier.tokens),
+      daily:today(rows),recentTasks:candidates.map(id=>{
+        const list=groups.get(id)
+        const last=list.at(-1)
+        return {id,run:last.run?.slice(0,8),sameSession:last.sid===input.sessionId,status:last.status,
+          remaining:Math.max(0,last.cap-totals(list).committed)}
+      }),original:first&&{id:first.group,limit:first.cap,...group},
+      report:join(dir,'work-tokens.html'),
+      instructions:'Use a separate context line [work-task:new] for independent work or [work-task:originalId] for rework even across sessions. Choose from recentTasks using the original receipt. Never ask the user for JSON. Never increase budget on retry. At 50% check progress, 70% stop optional work, 90% finish handoff.'}
+    return {...result,workBudget}
   }
   manager.task=async input=>{
     const sessionId=input.sessionId??input.taskId
@@ -118,7 +117,7 @@ export function wireBudget(manager,dir,hostId,launch=watch) {
     const snapshot=await manager.connection().refreshSession(sessionId)
     identified(manager,hostId)
     const prior=taskPacketEntries(snapshot.events).find(({packet:p})=>p.sessionId===sessionId&&p.requestId===requestId)
-    const previous=transact(dir,rows=>rows.find(r=>r.id===id))
+    const previous=readLedger(dir).find(r=>r.id===id)
     if(prior&&!previous?.managed)return task(input)
     if(!prior)await syncLedger(manager,dir,hostId)
     const saved=prefs(dir)
@@ -290,5 +289,5 @@ export function registerBudget(server,manager,dir,hostId){
 }
 
 export function resumeWatchers(dir){
-  for(const id of transact(dir,rows=>rows.filter(r=>r.managed&&r.run&&!r.closed).map(r=>r.id)))watch(dir,id)
+  for(const r of readLedger(dir))if(r.managed&&r.run&&!r.closed&&!(r.lease>Date.now()))watch(dir,r.id)
 }

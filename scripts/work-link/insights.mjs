@@ -20,6 +20,17 @@ export function recommend(objective){
   return {profile,model:'deepseek-flash',reason:complex?'多项依赖，分阶段验证':simple?'短任务，优先单个执行者':'常规工作，先用均衡档',
     advisoryOnly:true,proRequiresExplicitReason:true}
 }
+// Only downgrade an unconfigured, short inspection. Never promote a plan,
+// change a saved choice or override an explicit child/model requirement.
+export function route(input,saved,previous) {
+  if(previous?.autoEconomy)return {...input,reasoning:{profile:'economy'}}
+  if(previous||saved||input.reasoning||input.provider||input.model||input.reasoningEffort||
+    input.parentRunId||input.authority?.maxDirectChildren||input.maxDirectChildren||
+    input.executionBrief?.workstreams?.length>1||input.tokenBudget?.maxTokens>100000||
+    input.writerMode==='writer')return input
+  return recommend(input.objective).profile==='economy'?{...input,reasoning:{profile:'economy'}}:input
+}
+
 export function runFacts(s,e){
   const boundary=taskPacketEntries(s.events).find(({packet:p})=>p.sessionId===e.sessionId&&p.runId===e.runId&&p.requestId===e.requestId)
   if(!boundary)return

@@ -3,12 +3,10 @@ import test from 'node:test'
 import { mkdtemp,rm,writeFile,realpath,symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { price,describe,checkDelivery,recommend } from './insights.mjs'
-import { route } from './routing.mjs'
+import { price,describe,checkDelivery,route,recommend } from './insights.mjs'
 import { wireBudget } from './guard.mjs'
 import { digest } from './link.mjs'
-import { page } from './render-tokens.mjs'
-import { summary } from './budget-report.mjs'
+import { page, summary } from './budget-report.mjs'
 const sandbox=async t=>{
   const dir=await realpath(await mkdtemp(join(tmpdir(),'work-integrity-')))
   t.after(()=>rm(dir,{recursive:true,force:true}))

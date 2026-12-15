@@ -29,7 +29,7 @@
     "dist:bundle:online": "node scripts/build-release-bundle.mjs --kind online",
     "dist:bundle:offline": "node scripts/build-release-bundle.mjs --kind offline",
     "dist:pack:npm": "pnpm --filter @yidapan666/dsh-gate pack --pack-destination dist/npm",
-    "verify": "pnpm build && pnpm check && pnpm test"
+    "verify": "pnpm build && pnpm check && pnpm test && node --test scripts/work-link/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
