@@ -69,24 +69,42 @@ export function selectTier(input,prefs) {
   return tiers[profile]
 }
 
-export function reserve(rows,{input,cwd,prefs,now=Date.now()}) {
+export function identify(rows,cwd,objective,sid) {
+  const project=digest(cwd)
+  const goal=goalOf(cwd,objective)
+  const available=rows.filter(r=>r.status!=='DECLINED'&&(r.project===project||r.goal===goal||(!r.project&&r.sid===sid)))
+  const exact=available.filter(r=>r.goal===goal)
+  const candidates=[...new Set(available.map(x=>x.group))].reverse().slice(0,12)
+  return {project,goal,exact,candidates}
+}
+export function reserve(rows,{input,cwd,prefs,now=Date.now(),requireChoice=false,autoEconomy=false}) {
   const {sessionId:sid,requestId:req,objective,parentRunId}=input
   if(!sid||!req||!objective?.trim())throw Error('Missing Work task identity')
-  const id=keyOf(sid,req), goal=goalOf(cwd,objective)
+  const id=keyOf(sid,req)
+  const {project,goal,exact,candidates}=identify(rows,cwd,objective,sid)
+  if(rows.some(r=>r.request===req&&r.sid!==sid))throw Error('Request ID belongs to a different session')
   const signature=digest(JSON.stringify([goal,parentRunId,input.tokenBudget?.maxTokens,input.authority?.maxDirectChildren,input.reasoning?.profile,input.context]))
   const prior=rows.find(r=>r.id===id)
   if(prior){
+    if(prior.status==='DECLINED')throw Error('Declined request. Correct it and use a fresh request ID.')
     if(prior.signature!==signature)throw Error('Request changed. Reconcile the original Work receipt.')
     return prior
   }
   const parent=parentRunId&&rows.find(r=>r.sid===sid&&r.run===parentRunId)
   if(parentRunId&&!parent)throw Error('Unknown parent budget. Reconcile before continuing.')
-  const ref=input.context?.match(/^\[work-task:([a-f0-9]{20})\]/m)?.[1]
-  const linked=ref&&rows.find(r=>r.group===ref)
-  if(ref&&!linked)throw Error('Unknown original task budget')
-  const related=rows.filter(r=>r.sid===sid||r.goal===goal||r.group===ref)
-  if(new Set(related.map(r=>r.group)).size>1)throw Error('Conflicting original task budgets')
-  const first=parent||linked||related[0]
+  const tags=(input.context??'').split('\n').filter(x=>x.trim().startsWith('[work-task:'))
+  const ref=tags[0]?.trim().match(/^\[work-task:(new|[a-f0-9]{20})\]$/)?.[1]
+  if(tags.length>1||(tags.length&&!ref))throw Error('Invalid or duplicate Work task identity')
+  const linked=ref&&ref!=='new'&&rows.find(r=>r.group===ref&&r.status!=='DECLINED')
+  if(ref&&ref!=='new'&&!linked)throw Error('Unknown original task budget')
+  if(parent&&ref&&ref!==parent.group)throw Error('Conflicting continuation identity')
+  if(linked&&linked.project&&linked.project!==project)throw Error('Wrong project for original task')
+  if(!parent&&!linked&&new Set(exact.map(x=>x.group)).size>1)throw Error('Select an exact original task ID')
+  if(!parent&&!ref&&!exact.length&&requireChoice&&candidates.length)
+    throw Error('Choose task identity in context. For independent work use [work-task:new]. For rework use [work-task:<originalId>] from dsh_prepare. Do not redispatch an existing task.')
+  const first=parent||linked||exact[0]
+  if(first&&rows.filter(r=>r.group===first.group&&r.status!=='DECLINED'&&r.managed).length>=4&&!parent)
+    throw Error('Three rework attempts reached. Stop for independent review.')
   const tier=selectTier(input,prefs)
   const requested=input.tokenBudget?.maxTokens??prefs?.maxTokens
   if(requested!==undefined&&(!whole(requested)||!requested||requested>tier.tokens))
@@ -104,7 +122,7 @@ export function reserve(rows,{input,cwd,prefs,now=Date.now()}) {
   const children=parent?parent.children:Math.min(wanted,maxChildren)
   if(input.authority?.maxDirectChildren!==undefined && input.authority.maxDirectChildren!==children)
     throw Error('Direct child count exceeds the assigned task limit '+children)
-  const r={id,sid,request:req,goal,group,signature,cap,limit,children,tier:tier.name,minutes:tier.minutes,
+  const r={id,sid,request:req,project,goal,group,signature,autoEconomy,cap,limit,children,tier:tier.name,minutes:tier.minutes,
     started:now,used:0,status:'RESERVED',managed:true}
   rows.push(r)
   return r
@@ -119,8 +137,8 @@ export function reconcile(rows,entry,{cwd,started,settled=false,now=Date.now()}=
   if(!r){
     if(!cwd||!whole(started))throw Error('Missing historical task identity')
     const goal=goalOf(cwd,entry.objective)
-    const original=rows.find(x=>x.sid===sid||x.goal===goal)
-    r={id,sid,request:req,goal,group:original?.group??id.slice(0,20),cap:original?.cap??b.limitTokens,
+    const original=rows.find(x=>x.goal===goal&&x.status!=='DECLINED')
+    r={id,sid,request:req,project:digest(cwd),goal,group:original?.group??id.slice(0,20),cap:original?.cap??b.limitTokens,
       limit:b.limitTokens,children:0,started,used:0,managed:false,tier:'旧'}
     rows.push(r)
   }

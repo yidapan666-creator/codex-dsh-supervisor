@@ -148,3 +148,41 @@ test('reviewed work pauses by generation, timeout targets only the exact Root an
   assert.deepEqual(calls[1],a)
   assert.equal(calls.length,2)
 })
+
+test('local failure and a definitive Host refusal release all allowance, uncertain transport stays held',async t=>{
+  const dir=await temp(t)
+  const c={currentDescription:()=>({hostInstanceId:'h'}),refreshSession:async()=>({events:[],cwd:dir}),
+    admitTask:async i=>{throw Error(i.requestId==='busy'?'SESSION_BUSY: occupied':'timeout')}}
+  const m=wireBudget({connection:()=>c,runs:async()=>({authoritativeSource:'DSH_HOST_SESSIONS',unavailableHosts:0,entries:[],sessionErrors:[]}),
+    prepare:async()=>({}),wait:async()=>{},task:async i=>{if(i.requestId==='a')throw Error('local validation rejected before dispatch');return c.admitTask(i)}},dir,'h',()=>{})
+  for(const requestId of ['a','busy','timeout']){
+    await assert.rejects(m.task({...input,requestId}),requestId==='a'?/validation/:requestId==='busy'?/SESSION_BUSY/:/timeout/)
+    const held=transact(dir,r=>today(r,Date.now()+86400000).held)
+    assert.equal(held,requestId==='timeout'?500000:0)
+  }
+})
+test('explicit lineage separates new assignments, links changed goals and prevents conflicting declarations',()=>{
+  const rows=[]
+  const a=reserve(rows,order())
+  reconcile(rows,entry(490000))
+  const fresh=order({requestId:'new',objective:'new document',context:'[work-task:new]'})
+  const n=reserve(rows,{...fresh,requireChoice:true})
+  assert.notEqual(n.group,a.group)
+  assert.equal(n.limit,500000)
+  const retry=order({requestId:'redo',sessionId:'other',objective:'rewrite'})
+  assert.throws(()=>reserve(rows,{...retry,requireChoice:true}),/Choose task identity/)
+  retry.input.context='[work-task:'+a.group+']'
+  assert.equal(reserve(rows,retry).limit,10000)
+  assert.throws(()=>reserve(rows,order({requestId:'another',parentRunId:'run',context:'[work-task:new]'})),/Conflicting/)
+  assert.throws(()=>reserve(rows,order({requestId:'x',context:'[work-task:new]\n[work-task:new]'})),/duplicate/)
+})
+test('changing text, empty steps, and different tool arguments never count as a stuck loop',()=>{
+  const events=kind=>Array.from({length:5},(_,step)=>{
+    const data={turn:1,step}
+    return [...(kind==='text'?[{type:'assistant/message',seq:3*step+1,data:{...data,message:{content:'progress '+step}}}]:
+      kind==='tool'?[{type:'tool/call',seq:3*step+1,data:{...data,name:'check',arguments:{file:step}}},
+      {type:'tool/result',seq:3*step+2,data:{...data,message:{content:'passed'}}}]:[]),
+    {type:'step/end',seq:3*step+3,data}]
+  }).flat()
+  for(const k of ['text','empty','tool'])assert.equal(anomaly(events(k),0),undefined)
+})

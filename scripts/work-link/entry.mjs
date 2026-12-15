@@ -10,7 +10,9 @@ if (manager.prepare && manager.wait) {
   const {wireWork}=await import('./dispatch.mjs')
   budget=await import('./guard.mjs')
   budget.wireBudget(manager,dir,hostId)
-  try { budget.resumeWatchers(dir) } catch {console.error('Work budget recovery unavailable')}
+  const repair=()=>{try {budget.resumeWatchers(dir)}catch {console.error('Work budget recovery unavailable')}}
+  repair()
+  setInterval(repair,25000).unref()
   wireWork(manager,dir,hostId)
 }
 observeAdmissions(manager,dir,hostId)

@@ -85,12 +85,12 @@ async function fixture(req,res) {
   let body = ''
   for await (const chunk of req) body += chunk
   const {messages,model} = JSON.parse(body)
-  const prompt = messages.find(m=>m.role==='user' && typeof m.content==='string' && m.content.includes('<dsh-supervised-task>'))
+  const prompt = messages.findLast(m=>m.role==='user' && typeof m.content==='string' && m.content.includes('<dsh-supervised-task>'))
   assert(prompt,'Missing task packet')
   const {sessionId,runId,completionToken,context} = JSON.parse(prompt.content.split('<dsh-supervised-task>')[1].split('</dsh-supervised-task>')[0])
   assert(context.includes('[work-link-v1]') && !context.includes('Reconcile first'))
   const i = ++step
-  assert(i<=3,'Unexpected additional completion')
+  assert(i<=5,'Unexpected additional completion')
   if (i===2) await advance.promise
   if (i===3) await release.promise
   const name = i<=2 ? 'supervisor_progress' : 'supervisor_handoff'
@@ -157,6 +157,10 @@ async function check() {
   assert.equal(work.source,'Codex Work')
   assert.equal(workBudget.defaultTokens,500000)
   assert.equal(workBudget.maxDirectChildren,0)
+  await assert.rejects(first.call('dsh_task',{sessionId,requestId:randomUUID(),objective,projectDigest,
+    reasoning:{profile:'balanced'},model:'deepseek-flash',authority:{maxDirectChildren:0}}),/Do not mix/)
+  assert.equal((await first.call('dsh_budget')).daily.held,0)
+  console.log('Rejected local validation left no reservation.')
   const requestId = randomUUID()
   const receipt = await first.call('dsh_task',{sessionId,requestId,objective,projectDigest,
     supervisionMode:'delegated',writerMode:'read_only',authority:{maxDirectChildren:0}})
@@ -260,10 +264,19 @@ async function check() {
   // The Host accepts ordinary progress at most once per minute. Keep both
   // updates ordinary, then time the UI from emission, excluding this gap.
   console.log('Waiting for the Host milestone interval before progress 2')
+  // Interrupt only the disposable monitor's local discovery file. The independent
+  // Host and admitted task continue. No external traffic or live configuration.
+  await writeFile(join(state,'work.json'),'{}')
+  for(let i=0;i<90&&!transact(state,rows=>rows[0].monitorFailures);i++)await sleep(200)
+  assert(transact(state,rows=>rows[0].monitorFailures)>0,'Monitor did not report lost Host')
+  await writeFile(join(state,'work.json'),JSON.stringify({hostPort,boardPort}))
   await sleep(Math.max(0,emitted.get(milestone)+61500-Date.now()))
   const watched=transact(state,rows=>rows[0])
   assert(watched.checked>watched.started+25000,'Independent budget monitor did not observe the live task')
   assert.equal(watched.used,1100)
+  assert.equal(watched.monitorFailures,0)
+  assert(watched.heartbeat>watched.started+25000)
+  console.log('Monitor reported offline and reattached without replay.')
   console.log('Detached budget monitor checked the active Host after disconnect')
   advance.resolve()
   await expectSidebar(nextMilestone,3)
@@ -289,6 +302,10 @@ async function check() {
   assert.equal(bills.tasks.length,1)
   assert.equal(bills.daily.used,3300)
   assert.equal(bills.daily.held,0)
+  assert.equal(bills.tasks[0].quality.filesValid,true)
+  assert.equal(bills.tasks[0].quality.artifacts,1)
+  assert.equal(bills.tasks[0].blocker,'已交接')
+  assert(sidebar.document.getElementById('owner').textContent.includes('交接'))
   console.log('Usage verified',bills.daily.buckets,'no duplicate debit')
   const done = await snapshot(summary)
   assert.equal(done.status,'COMPLETED')
@@ -314,8 +331,31 @@ async function check() {
   assert.notEqual(before.projectDigest,after.projectDigest)
   console.log('Fresh session recovered checked memory and rejected stale evidence.')
   assert.equal(step,3)
+  const start=async(sid,objective,ref)=>{
+    const pre=await second.call('dsh_prepare',{sessionId:sid,objective,maxDirectChildren:0})
+    const r=await second.call('dsh_task',{sessionId:sid,objective,projectDigest:pre.projectDigest,
+      requestId:randomUUID(),context:'[work-task:'+ref+']',authority:{maxDirectChildren:0},
+      writerMode:'read_only',supervisionMode:'delegated'})
+    let o
+    for(let i=0;i<5;i++){
+      o=await second.call('dsh_wait',{sessionId:sid,runId:r.runId,
+        afterAsOfSeq:o?.asOfSeq??r.initialWaitAfterAsOfSeq,timeoutMs:2000})
+      if(o.status!=='WAITING')break
+    }
+    assert.equal(o.status,'COMPLETED',o.stage)
+    return r.tokenBudget.maxTokens
+  }
+  assert.equal(await start(sessionId,'只读核对第二份独立文档','new'),100000)
+  assert.equal(await start(fresh.sessionId,'Rework with a changed description',bills.tasks[0].original),496700)
+  const finalBills=await second.call('dsh_budget')
+  assert.equal(finalBills.tasks.length,3)
+  assert.equal(finalBills.daily.held,0)
+  assert.equal(finalBills.daily.used,5500)
+  assert.equal(new Set(finalBills.tasks.map(t=>t.original)).size,2)
+  assert.equal(step,5)
+  console.log('Independent goal in the same session and cross-session rework used separate correct budgets.')
   await second.close()
-  console.log('Verified one run and four unique timeline entries. External model calls: 0.')
+  console.log('Verified first run with four unique timeline entries plus two lineage checks. External model calls: 0.')
 }
 
 let fail

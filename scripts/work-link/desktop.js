@@ -10,6 +10,7 @@ let active, shown, timer
 const timestamp = ms => new Date(ms).toLocaleTimeString('zh-CN',{hour12:false})
 function reset(reason) {
   shown = null
+  el('live').hidden=true
   el('state').textContent = '未同步'
   el('title').textContent = messages[reason] || messages.offline
   el('hint').textContent = '不会按标题切换到其他任务，也不会重新派发。'
@@ -19,7 +20,26 @@ function reset(reason) {
   el('details').hidden = true
   el('pin').disabled = true
 }
-function show({run,pin}) {
+function show({run,pin},detail) {
+  const handoff=run.verdict==='ACCEPTED'
+  const reasons={
+    WAITING:['执行端','等待进展或子任务收敛'],
+    APPROVAL_REQUIRED:['等待授权','核对操作范围和审批请求'],
+    QUESTION_REQUIRED:['等待答复','查看执行端的问题'],
+    SUPERVISOR_REQUIRED:['等待 GPT 复核','核对阶段成果及执行权限'],
+    ESCALATION_REQUIRED:['需要监管介入','检查预算、失败回执和待决事项'],
+    FAILED:['执行中止','检查最后一条回执和已产生的改动'],
+    COMPLETED:handoff?['已独立验收','核对交付原件']:['已交接','核对独立验收结论及交付原件']
+  }
+  const [owner,next]=reasons[run.status]??['正在观察','等待 Host 确认']
+  el('live').hidden=false
+  el('owner').textContent=owner
+  el('next').textContent=next
+  const last=run.items.at(-1)
+  const seconds=last?.time?Math.max(0,Math.round((Date.now()-last.time)/1000)):null
+  el('fresh').textContent=seconds===null?'':(seconds<60?seconds+' 秒前':seconds<3600?Math.floor(seconds/60)+' 分钟前':new Date(last.time).toLocaleString('zh-CN'))
+  el('meter').textContent=[last?.title,Number.isFinite(detail?.rootTokens)?'Root '+detail.rootTokens.toLocaleString()+' tokens（含缓存）':'',detail?.mode==='reviewed'?'监管模式':detail?.mode==='delegated'?'委派模式':''].filter(Boolean).join(' · ')
+
   shown = pin
   el('state').textContent = run.executing ? '执行中' : labels[run.status] ?? run.status
   el('title').textContent = run.label
@@ -43,6 +63,7 @@ function show({run,pin}) {
   el('events').replaceChildren(...rows)
 }
 async function refresh() {
+  if(!globalThis.document)return
   clearTimeout(timer)
   active?.abort()
   const request = active = new AbortController()
@@ -56,16 +77,28 @@ async function refresh() {
     const response = await fetch(endpoint,{headers:{'X-DSH-Board':'1'},signal:request.signal})
     if (!response.ok) throw Error()
     const data = await response.json()
-    if (request!==active || hash!==location.hash) return
+    if (!globalThis.document || request!==active || hash!==location.hash) return
     if (data.state!=='linked') reset(data.state)
     else if (data.pin.instance!==data.instance || (pin && (data.pin.instance!==pin[1] || data.pin.key!==pin[2]))) reset('mismatch')
-    else show(data)
+    else {
+      show(data)
+      // Existing boards serve static assets live. Use their read-only projection
+      // and match both the Host fingerprint and exact board key.
+      try {
+        const response=await fetch('/api/runs',{headers:{'X-DSH-Board':'1'},signal:request.signal})
+        const list=await response.json()
+        const h=list.find(h=>h.online&&!h.partial&&h.instance===data.pin.instance)
+        const row=h?.runs?.find(r=>r.id===data.pin.key)
+        if(globalThis.document&&row&&request===active&&hash===location.hash&&row.status===data.run.status)show(data,row)
+      }catch{}
+    }
+    if(!globalThis.document||request!==active)return
     el('clock').textContent = timestamp(Date.now())
   } catch {
-    if (request===active) reset('offline')
+    if (globalThis.document&&request===active) reset('offline')
   } finally {
     clearTimeout(deadline)
-    if (request===active) timer = setTimeout(refresh,2500)
+    if (globalThis.document&&request===active) timer = setTimeout(refresh,2500)
   }
 }
 el('follow').onclick = ()=>{ location.hash='' }
