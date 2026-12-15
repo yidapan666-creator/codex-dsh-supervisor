@@ -70,6 +70,8 @@ pnpm run doctor --live
 pnpm skill:install -- --target /absolute/path/to/personal/skills
 ```
 
+For a permanent source checkout, add `--link` to install a symlink. Use `--force` to preserve an older installation outside the skills directory before replacing it. Supervision uses MCP by default. Open Web on request or for Web-only interactions.
+
 Copy `config/codex-mcp.example.toml` into the matching Codex configuration and replace `<workspace-root>` with this checkout's absolute path. The MCP executable is `packages/mcp-server/dist/cli.js`.
 
 The source checkout pins the public DSH fork at commit `68dd149a1834496ced7308de5a7084328855f13e`. Bootstrap verifies that exact compatibility seam and refuses a dirty or mismatched checkout. See [DEPLOYMENT.md](DEPLOYMENT.md) for prerequisites, lifecycle commands, updating the pin, and recovery.
