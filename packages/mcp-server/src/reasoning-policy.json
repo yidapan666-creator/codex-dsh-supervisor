@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "defaultProfile": "balanced",
+  "profiles": {
+    "economy": {
+      "supervisor": { "planning": "medium", "exception": "low", "critical": "high", "acceptance": "medium" },
+      "root": { "model": "deepseek-flash", "effort": "low" },
+      "worker": { "model": "deepseek-flash", "effort": "low" },
+      "maxChildren": 0
+    },
+    "balanced": {
+      "supervisor": { "planning": "high", "exception": "medium", "critical": "high", "acceptance": "high" },
+      "root": { "model": "deepseek-flash", "effort": "high" },
+      "worker": { "model": "deepseek-flash", "effort": "high" },
+      "maxChildren": 2
+    },
+    "engineering": {
+      "supervisor": { "planning": "high", "exception": "medium", "critical": "high", "acceptance": "xhigh" },
+      "root": { "model": "deepseek-flash", "effort": "high" },
+      "worker": { "model": "deepseek-flash", "effort": "high" },
+      "maxChildren": 3
+    },
+    "critical": {
+      "supervisor": { "planning": "xhigh", "exception": "high", "critical": "xhigh", "acceptance": "xhigh" },
+      "root": { "model": "deepseek-v4-pro", "effort": "high" },
+      "worker": { "model": "deepseek-flash", "effort": "high" },
+      "maxChildren": 4
+    }
+  }
+}

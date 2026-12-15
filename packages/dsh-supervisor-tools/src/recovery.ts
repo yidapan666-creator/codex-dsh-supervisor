@@ -1,3 +1,5 @@
+import { bashVerification } from '../verification.mjs'
+import { usageSample, meteredCompactions } from '../token-usage.mjs'
 import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
 
 export const RECOVERY_CAPSULE_MAX_BYTES = 16_384
@@ -103,8 +105,6 @@ interface UncertainEffectLedger {
   truncated: boolean
 }
 
-const TASK_PACKET_START = '<dsh-supervised-task>'
-const TASK_PACKET_END = '</dsh-supervised-task>'
 const MUTATING_TOOLS: Record<string, { pathKey: string; mutatingCommands?: ReadonlySet<string> }> = {
   edit: { pathKey: 'file_path' },
   write: { pathKey: 'file_path' },
@@ -112,15 +112,9 @@ const MUTATING_TOOLS: Record<string, { pathKey: string; mutatingCommands?: Reado
 }
 const CLASSIFIED_NON_MUTATING_TOOLS = new Set([
   'read', 'view', 'grep', 'glob', 'find', 'ls',
+  'supervisor_memory_read', 'supervisor_memory_update',
   'supervisor_progress', 'supervisor_handoff', 'supervisor_report_failure', 'supervisor_review',
 ])
-const VERIFICATION_TOKENS = new Set([
-  'pnpm', 'npm', 'yarn', 'npx', 'bun', 'deno', 'tsc', 'vitest', 'jest', 'mocha',
-  'eslint', 'prettier', 'make', 'gradle', 'mvn', 'ant', 'cargo', 'go', 'dotnet',
-  'pytest', 'mypy', 'ruff',
-])
-const VERIFICATION_ACTIONS = new Set(['build', 'check', 'lint', 'pack', 'run', 'test', 'typecheck', 'verify'])
-
 function cleanLabel(value: string, max: number): string | undefined {
   const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
   return cleaned === '' ? undefined : cleaned.slice(0, max)
@@ -142,48 +136,16 @@ function eventText(event: RecoveryEvent): string {
   return textBlocks(data.content ?? data.message?.content)
 }
 
-function taskPacketIn(event: RecoveryEvent): Record<string, unknown> | undefined {
-  const texts = event.type === 'user/message'
-    ? [eventText(event)]
-    : event.type === 'agent/inbox/spliced' && Array.isArray((event.data as { inserted?: unknown }).inserted)
-      ? ((event.data as { inserted: Array<{ content?: unknown }> }).inserted).map(message => textBlocks(message.content))
-      : []
-  for (const text of texts.reverse()) {
-    const end = text.lastIndexOf(TASK_PACKET_END)
-    if (end < 0) continue
-    let before = end
-    while (before >= 0) {
-      const start = text.lastIndexOf(TASK_PACKET_START, before)
-      if (start < 0) break
-      try {
-        const parsed = JSON.parse(text.slice(start + TASK_PACKET_START.length, end).trim()) as unknown
-        if (typeof parsed === 'object' && parsed !== null) return parsed as Record<string, unknown>
-      } catch { /* Try an earlier marker. */ }
-      before = start - 1
-    }
-  }
-  return undefined
-}
-
 export function affiliatedChildActivation(
   events: readonly RecoveryEvent[],
-  childSessionId: string,
+  _childSessionId: string,
   rootBoundaryTime: number,
-  runId: string,
+  _runId: string,
+  seedLength = 0,
 ): RecoveryEvent | undefined {
-  const nested = [...events].reverse().find((event) => {
-    if ((event.time ?? -1) < rootBoundaryTime) return false
-    const packet = taskPacketIn(event)
-    return packet?.schemaVersion === 2 && packet.sessionId === childSessionId
-  })
-  const nestedPacket = nested === undefined ? undefined : taskPacketIn(nested)
-  if (nestedPacket?.runId !== undefined && nestedPacket.runId !== runId) return undefined
-  return events.find((event) => {
-    if (event.type !== 'user/message' || (event.time ?? -1) < rootBoundaryTime) return false
-    const packet = taskPacketIn(event)
-    return packet === undefined || (packet.schemaVersion === 2
-      && packet.sessionId === childSessionId && packet.runId === runId)
-  })
+  // Parent lineage and the own-event activation window are Host facts; prompt markers are not.
+  const ownStart = Math.max(seedLength, (events.findLast(event => event.type === 'session/end-seed')?.seq ?? -1) + 1)
+  return events.find(event => event.seq >= ownStart && event.type === 'user/message' && (event.time ?? -1) >= rootBoundaryTime)
 }
 
 function projectRelativePath(cwd: string | undefined, raw: string): string | undefined {
@@ -218,32 +180,14 @@ function callOutcomes(events: readonly RecoveryEvent[], fromSeq: number, toSeq: 
   return outcomes
 }
 
-function tokenNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
-}
-
 function tokensAt(events: readonly RecoveryEvent[], asOfSeq: number): TokenBuckets {
   const samples = new Map<string, TokenBuckets>()
+  const metered = meteredCompactions(events, asOfSeq)
   for (const event of events) {
     if (event.seq > asOfSeq) break
-    const data = event.data as { turn?: unknown; step?: unknown; chunk?: unknown; usage?: unknown }
-    if (typeof data.turn !== 'number' || typeof data.step !== 'number') continue
-    const usage = event.type === 'assistant/chunk'
-      && typeof data.chunk === 'object' && data.chunk !== null
-      && (data.chunk as { type?: unknown }).type === 'usage'
-      ? (data.chunk as { usage?: unknown }).usage
-      : event.type === 'assistant/message' ? data.usage : undefined
-    if (typeof usage !== 'object' || usage === null) continue
-    const value = usage as Record<string, unknown>
-    const input = tokenNumber(value.inputTokens)
-    const output = tokenNumber(value.outputTokens)
-    if (input === undefined || output === undefined) continue
-    samples.set(`${String(data.turn)}:${String(data.step)}`, {
-      uncachedInputTokens: input,
-      outputTokens: output,
-      cacheReadTokens: tokenNumber(value.cacheReadTokens) ?? 0,
-      cacheWriteTokens: tokenNumber(value.cacheWriteTokens) ?? 0,
-    })
+    if (event.type === 'compaction/summary' && metered.has(String((event.data as { compactionId?: string }).compactionId))) continue
+    const sample = usageSample(event)
+    if (sample !== undefined) samples.set(sample.key, sample.buckets)
   }
   const total = { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
   for (const sample of samples.values()) {
@@ -264,31 +208,6 @@ function tokenDelta(events: readonly RecoveryEvent[], fromSeq: number, toSeq: nu
     cacheReadTokens: after.cacheReadTokens - before.cacheReadTokens,
     cacheWriteTokens: after.cacheWriteTokens - before.cacheWriteTokens,
   }
-}
-
-function verificationCommandLabels(command: string): string[] {
-  const labels = new Set<string>()
-  for (const segment of command.split(/&&|\n/)) {
-    if (/\|\||(?<!\|)\|(?!\|)/.test(segment)) continue
-    const tokens = segment.trim().split(/\s+/)
-    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? '')) tokens.shift()
-    const first = tokens[0]?.toLowerCase()
-    if (first === undefined) continue
-    let label: string | undefined
-    if (first === 'test') {
-      const flag = tokens[1]?.toLowerCase()
-      label = flag === '-e' || flag === '-f' || flag === '-s' ? `test ${flag}` : 'test'
-    } else if (first === 'git' && tokens[1]?.toLowerCase() === 'diff' && tokens.includes('--check')) {
-      label = 'git diff --check'
-    } else if (VERIFICATION_TOKENS.has(first)) {
-      const action = tokens.slice(1).map(token => token.toLowerCase())
-        .find(token => VERIFICATION_ACTIONS.has(token))
-      label = action === undefined ? first : `${first} ${action}`
-    }
-    const cleaned = label === undefined ? undefined : cleanLabel(label, 60)
-    if (cleaned !== undefined) labels.add(cleaned)
-  }
-  return [...labels]
 }
 
 function workspaceChangesFromResult(event: RecoveryEvent | undefined): {
@@ -321,7 +240,7 @@ function projectActivity(scope: RecoveryScope): ProjectActivity {
   for (const event of scope.events) {
     if (event.seq < scope.activationSeq || event.seq > scope.terminalSeq || event.type !== 'tool/result') continue
     const callId = (event.data as { message?: { source?: { callId?: unknown } } }).message?.source?.callId
-    if (typeof callId === 'string') results.set(callId, event)
+    if (typeof callId === 'string' && !results.has(callId)) results.set(callId, event)
   }
   const files = new Set<string>()
   const verification = new Map<string, 'passed' | 'failed' | 'pending'>()
@@ -358,10 +277,9 @@ function projectActivity(scope: RecoveryScope): ProjectActivity {
     }
     if (name === 'bash') {
       try {
-        const command = (JSON.parse(data.arguments) as Record<string, unknown>).command
-        if (typeof command === 'string') {
-          for (const label of verificationCommandLabels(command)) verification.set(label, outcome ?? 'pending')
-        }
+        const result = typeof data.callId === 'string' ? results.get(data.callId) : undefined
+        const check = bashVerification(JSON.parse(data.arguments), outcome, result?.data)
+        for (const label of check.labels) verification.set(label, check.outcome)
       } catch { coverage = 'partial' }
     }
     if ((name === 'supervisor_progress' || name === 'supervisor_handoff') && typeof data.callId === 'string') {

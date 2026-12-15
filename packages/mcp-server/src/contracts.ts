@@ -1,4 +1,5 @@
-import { executionStateSchema } from './execution-control.js'
+import { modelPlanSchema, reasoningReport } from './reasoning.js'
+import { executionStateSchema, reviewIssueUpdateSchema } from './execution-control.js'
 import { z } from 'zod'
 import { DECISION_CATEGORIES, DECISION_IMPACTS } from '@dsh-gate/decision-policy'
 
@@ -174,6 +175,7 @@ export const reviewPathSchema = z.string().min(1).max(256).refine(value =>
 'expected a concrete workspace-relative path')
 export const reviewWatchPathsSchema = z.array(reviewPathSchema).max(16)
 export const reviewEvidenceSchema = z.object({
+  issueUpdates: z.array(reviewIssueUpdateSchema).max(8).refine(items => new Set(items.map(i => i.id)).size === items.length, "duplicate issue ID").optional(),
   criteria: z.array(z.object({
     workstreamId: z.string().regex(/^[A-Z][A-Z0-9_-]{0,15}$/),
     doneWhenIndex: z.number().int().nonnegative(),
@@ -315,7 +317,28 @@ export const recoveryCapsuleSchema = z.object({
 })
 export type RecoveryCapsule = z.infer<typeof recoveryCapsuleSchema>
 
+const criterionRefSchema = reviewEvidenceSchema.shape.criteria.element.pick({ workstreamId: true, doneWhenIndex: true })
+const claimSchema = reviewEvidenceSchema.shape.criteria.element.extend({ seq: z.number().int().nonnegative() })
+export const planCheckSchema = z.object({
+  sinceSeq: z.number().int().nonnegative(),
+  stepsSinceEvidence: z.number().int().nonnegative(),
+  stepCheckpointSeq: z.number().int().nonnegative().optional(),
+  focus: criterionRefSchema.extend({
+    asOfSeq: z.number().int().nonnegative(), nextExpected: z.string().max(256),
+    doneWhen: z.string().max(512), latestClaim: claimSchema.optional(),
+  }).optional(),
+  reportedChange: z.object({
+    seq: z.number().int().nonnegative(), planChanges: reviewEvidenceSchema.shape.planChanges,
+    omitted: z.number().int().nonnegative(),
+  }).strict().optional(),
+  reportedRegression: z.object({
+    previous: claimSchema, current: claimSchema, doneWhen: z.string().max(512),
+  }).strict().optional(),
+}).strict()
+export type PlanCheck = z.infer<typeof planCheckSchema>
+
 export const observationSchema = z.object({
+  reasoning: reasoningReport.optional(),
   schemaVersion: z.literal(1),
   hostInstanceId: z.string().max(512),
   taskId: z.string().max(512),
@@ -427,13 +450,27 @@ export const observationSchema = z.object({
     reason: z.string().max(256),
     parentRunId: z.string().uuid().optional(),
   }).strict().optional(),
+  resumeMemory: z.object({
+    checkpointBehindPlan: z.boolean().optional(),
+    source: z.literal('WORKER_REPORTED'), revision: z.number().int().positive(),
+    seq: z.number().int().nonnegative(), conflicts: z.number().int().nonnegative(),
+    status: z.string().max(384), evidence: z.string().max(384), verification: z.string().max(384),
+    unknowns: z.string().max(384), nextStep: z.string().max(384),
+  }).strict().optional(),
   recoveryCapsule: recoveryCapsuleSchema.optional(),
   projectActivity: projectActivitySchema.optional(),
   progress: progressHeartbeatSchema.optional(),
+  planCheck: planCheckSchema.optional(),
+  verificationRetry: z.object({
+    source: z.literal('ROOT_BASH_RESULT'),
+    command: z.string().min(1).max(60),
+    firstResultSeq: z.number().int().nonnegative(),
+    secondResultSeq: z.number().int().nonnegative(),
+  }).strict().optional(),
   reviewSignals: z.object({
     source: z.literal('HOST_EVENT_FOLD'),
     reasons: z.array(z.enum(['WATCHED_PATH_CHANGED', 'NEGATIVE_VERIFICATION', 'WORKER_MILESTONE',
-      'SUMMARY_MISSING', 'SUMMARY_INCOMPLETE', 'SUMMARY_INVALID', 'ACTIVITY_COVERAGE_GAP'])).max(7),
+      'SUMMARY_MISSING', 'SUMMARY_INCOMPLETE', 'SUMMARY_INVALID', 'ACTIVITY_COVERAGE_GAP', 'UNRESOLVED_REVIEW_ISSUES'])).max(8),
     watchedFiles: z.array(z.string().max(256)).max(16),
     summaryCoverage: z.enum(['MISSING', 'INCOMPLETE', 'INVALID', 'PROVIDED']),
     activityCoverage: z.enum(['complete', 'partial']),
@@ -529,13 +566,75 @@ function validateExecutionBrief(value: ExecutionBriefFields, context: z.Refineme
   }
 }
 
+// Input-only. Each component becomes one independently addressable doneWhen.
+const partText = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\r\n]+$/)
+const componentSchema = z.object({
+  name: partText(48).regex(/^[^\[\]]+$/),
+  purpose: partText(80),
+  interfaces: partText(100),
+  target: partText(120),
+  verify: partText(104),
+}).strict()
+// General work units use the same criterion indices as component specs.
+const unitSchema = z.object({
+  name: partText(40).regex(/^[^\[\]]+$/),
+  purpose: partText(64), inputs: partText(76), outputs: partText(76),
+  limits: partText(84), verify: partText(96),
+}).strict()
+const componentStream = workstreamSchema.extend({
+  units: z.array(unitSchema).min(1).max(7).optional()
+    .describe('General tasks. Independent outcomes with purpose, inputs, outputs, limits and a reproducible check. Use units or components per stream.'),
+  components: z.array(componentSchema).min(1).max(7).optional()
+    .describe('Reviewed tasks. One per independently verifiable part. Existing doneWhen items plus components must fit eight slots.'),
+}).superRefine((stream, ctx) => {
+  if (stream.units && stream.components) {
+    ctx.addIssue({ code: 'custom', path: ['units'], message: 'choose either units or components in one stream' })
+  }
+  const items = stream.units ?? stream.components
+  if (!items) return
+  const field = stream.units ? 'units' : 'components'
+  if (stream.doneWhen.length + items.length > 8) {
+    ctx.addIssue({ code: 'custom', path: [field], message: 'doneWhen plus checks exceeds 8; split this workstream' })
+  }
+  const seen = new Set<string>()
+  for (const [i, component] of items.entries()) {
+    const key = component.name.normalize('NFKC').toLowerCase()
+    if (seen.has(key)) ctx.addIssue({ code: 'custom', path: [field, i, 'name'], message: 'duplicate name in workstream' })
+    seen.add(key)
+  }
+  if (!stream.outcome.trim() || stream.doneWhen.some(item => !item.trim())) {
+    ctx.addIssue({ code: 'custom', message: 'component work needs a nonblank outcome and system checks' })
+  }
+})
+
 const executionBriefFields = {
+  deliverable: partText(384).optional().describe('Whole result the user can use, including form and completion boundary.'),
+  reviewEverySteps: z.number().int().min(1).max(48).optional()
+    .describe('Reviewed only. Completed steps without fresh progress evidence before a reminder. Default 12. Does not affect risk triggers or permissions.'),
   workstreams: z.array(workstreamSchema).min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
   integration: z.array(z.string().min(1).max(512)).min(1).max(12),
 }
 
 /** Codex-authored semantic decomposition accepted by dsh_task. */
-export const executionBriefInputSchema = z.object(executionBriefFields).strict().superRefine(validateExecutionBrief)
+export const executionBriefInputSchema = z.object({
+  ...executionBriefFields,
+  workstreams: z.array(componentStream).min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
+}).strict().superRefine((value, context) => {
+  validateExecutionBrief(value, context)
+  if (value.workstreams.some(s => s.units) && !value.deliverable) {
+    context.addIssue({ code: 'custom', path: ['deliverable'], message: 'units require an explicit final deliverable' })
+  }
+  if (value.deliverable) {
+    value.workstreams.forEach((s,i) => {
+      if (!s.units && !s.components && (!s.outcome.trim() || s.doneWhen.some(item => !item.trim()))) {
+        context.addIssue({ code: 'custom', path: ['workstreams', i], message: 'supply a nonblank outcome and checks' })
+      }
+    })
+  }
+  if ((value.deliverable || value.workstreams.some(s => s.components)) && value.integration.some(item => !item.trim())) {
+    context.addIssue({ code: 'custom', path: ['integration'], message: 'structured work needs nonblank integration checks' })
+  }
+})
 
 /** Durable form, including whether Codex supplied a decomposition or the gateway used one-stream fallback. */
 export const executionBriefSchema = z.object({
@@ -547,7 +646,21 @@ export type ExecutionBriefInput = z.infer<typeof executionBriefInputSchema>
 export type ExecutionBrief = z.infer<typeof executionBriefSchema>
 
 /** Public success receipt returned after Host-side atomic task admission. */
+const sharedContextSchema = z.object({
+  projectDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  origin: z.enum(['CODEX_TASK', 'RECOVERY_CONTINUATION']),
+  rationale: z.string().max(768).optional(),
+  agreement: z.string().max(3000),
+  state: z.enum(['checked', 'absent', 'unavailable']),
+  notes: z.array(z.string().max(4096)).max(16),
+  excluded: z.number().int().nonnegative(), omitted: z.number().int().nonnegative(),
+  parentCheckpoint: z.string().max(6000).optional(),
+}).strict()
+
 export const taskAdmissionReceiptSchema = z.object({
+  modelPlan: modelPlanSchema.optional(),
+  boardKey: z.string().regex(/^[0-9a-f]{20}$/).optional().describe('Local board fragment #run=<boardKey>. No Host credential or control authority.'),
+  sharedContext: sharedContextSchema.optional(),
   schemaVersion: z.literal(1),
   hostInstanceId: z.string().min(1).max(512),
   sessionId: z.string().min(1).max(512),
@@ -565,6 +678,8 @@ export const taskAdmissionReceiptSchema = z.object({
   instructionProfile: z.literal('engineering-v1'),
   executionBrief: z.object({
     source: z.enum(['CODEX_COMPILED', 'SINGLE_STREAM_FALLBACK']),
+    reviewEverySteps: executionBriefFields.reviewEverySteps,
+    criterionCount: z.number().int().min(1).max(40).optional(),
     workstreamCount: z.number().int().min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
     workstreamIds: z.array(z.string().regex(/^[A-Z][A-Z0-9_-]{0,15}$/))
       .min(1).max(EXECUTION_BRIEF_MAX_WORKSTREAMS),
@@ -600,6 +715,8 @@ export const taskPacketV1Schema = z.object({
 }).strict()
 
 export const taskPacketV2Schema = z.object({
+  modelPlan: modelPlanSchema.optional(),
+  sharedContext: sharedContextSchema.optional(),
   schemaVersion: z.literal(2),
   /** Deterministic supervisor instruction profile pinned when this run was admitted. */
   instructionProfile: z.literal('engineering-v1').optional(),

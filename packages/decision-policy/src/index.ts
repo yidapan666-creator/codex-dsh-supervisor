@@ -11,7 +11,7 @@ export type DecisionImpact = typeof DECISION_IMPACTS[number]
 
 export const DECISION_SIGNALS = [
   'WAIT', 'PROGRESS', 'APPROVAL', 'QUESTION', 'WORKER_DECISION',
-  'RISK', 'CHECKPOINT', 'TERMINAL_SUCCESS', 'TERMINAL_REVIEW', 'TERMINAL_FAILURE',
+  'RISK', 'VERIFICATION_RETRY', 'PLAN_CHANGE', 'CRITERION_REGRESSION', 'STEP_REVIEW', 'CHECKPOINT', 'TERMINAL_SUCCESS', 'TERMINAL_REVIEW', 'TERMINAL_FAILURE',
 ] as const
 export type DecisionSignal = typeof DECISION_SIGNALS[number]
 
@@ -162,6 +162,10 @@ const PROTOCOL_EFFECTS: Record<Exclude<DecisionSignal, 'WORKER_DECISION'>, Decis
   APPROVAL: effect('immediate', 'supervisor', 'RESOLVE_INTERACTION', 'APPROVAL_PENDING'),
   QUESTION: effect('immediate', 'supervisor', 'RESOLVE_INTERACTION', 'QUESTION_PENDING'),
   RISK: effect('immediate', 'supervisor', 'REVIEW_WORKER_REQUEST', 'REPORTED_HIGH_RISK'),
+  VERIFICATION_RETRY: effect('immediate', 'supervisor', 'REVIEW_WORKER_REQUEST', 'REPEATED_VERIFICATION_FAILURE'),
+  PLAN_CHANGE: effect('immediate', 'supervisor', 'REVIEW_WORKER_REQUEST', 'WORKER_PLAN_CHANGED'),
+  CRITERION_REGRESSION: effect('immediate', 'supervisor', 'REVIEW_WORKER_REQUEST', 'WORKER_CRITERION_REGRESSED'),
+  STEP_REVIEW: effect('immediate', 'supervisor', 'REVIEW_WORKER_REQUEST', 'PLAN_EVIDENCE_DUE'),
   CHECKPOINT: effect('immediate', 'supervisor', 'QUEUE_CONTINUATION', 'CHECKPOINT_REACHED'),
   TERMINAL_SUCCESS: effect('immediate', 'supervisor', 'ACCEPT_TERMINAL', 'TERMINAL_SUCCESS'),
   TERMINAL_REVIEW: effect('immediate', 'supervisor', 'REVIEW_TERMINAL', 'INDEPENDENT_TERMINAL_REVIEW'),

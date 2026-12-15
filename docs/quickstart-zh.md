@@ -1,6 +1,6 @@
-# Codex DSH Supervisor 中文快速上手
+# Codex MCP Harness 中文快速上手
 
-公开产品和 GitHub 仓库名称是 **Codex DSH Supervisor**。已经发布的 npm 包、
+公开产品名称是 **Codex MCP Harness**（原 Codex DSH Supervisor）：Codex 负责工程方向和监督，DSH 负责执行。GitHub 仓库暂保留 `yidapan666-creator/codex-dsh-supervisor`，下载地址不变。已经发布的 npm 包、
 CLI 命令、MCP/插件包名、协议端点和状态目录继续使用 `dsh-gate`，以保证现有
 安装与会话不被改名破坏。
 
@@ -39,7 +39,7 @@ CLI，就继续使用 `npx @yidapan666/dsh-gate upgrade|uninstall`。
 
 ## 你有哪两个选项
 
-DSH 原生有四种 preset，但 Codex DSH Supervisor 的严格监督链路只开放两种：
+DSH 原生有四种 preset，但 Codex MCP Harness 的严格监督链路只开放两种：
 
 | 用户名称 | MCP 参数 | 适合什么任务 | 建议 |
 | --- | --- | --- | --- |
@@ -150,8 +150,8 @@ MCP 退出不会顺带停止独立运行的 DSH Host。若 Host 本身重启并�
 ## Codex 实际执行的链路
 
 1. 记录 Git 基线，决定新建或复用 Root，并分别选择 Standard/PTC 执行模式和轻监管/审核监管。
-2. 调用 `dsh_start_or_connect`，原样使用返回的 `browserUrl` 打开已鉴权的 DSH Web，不得换成默认端口或复用另一个 Host 的页面；该 URL fragment 是本机凭据，不写日志、不分享，也不能当成 `hostBaseUrl` 回传。新 session 会自动采用 cwd 作为 DSH workspace，并返回 `workspaceId`/`workspaceTitle`。派发后必须确认当前 session/任务出现在该 workspace 侧栏；成功启动后仍显示 `No sessions yet` 代表地址或鉴权错误，不能当成空 Host，也不能重复派发。
-3. 调用 `dsh_task`，记录唯一的 `sessionId + runId`。
+2. 调用 `dsh_start_or_connect`，默认从 MCP 监管。用户要求实时查看或交互必须在网页上处理时，才在本机打开原始 `browserUrl` 并核对工作区。链接含凭据，不记录、不分享。界面空白时先核对主机和会话，禁止重复派发。
+3. 用 `dsh_prepare` 核对项目、偏好和预算。用唯一的请求编号调用 `dsh_task`，保存会话、运行编号和首个等待游标。重连沿用原回执。
 4. 使用 `dsh_wait` 每五分钟取得一次聚合观察；必要时处理明确的交互或恢复。
 5. 只在严格完成条件成立后汇报协议完成；审核监管还要由 Codex 检查实际改动、独立重跑关键验证，再汇报验收结果。
 

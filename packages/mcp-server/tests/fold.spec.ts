@@ -405,6 +405,18 @@ describe('authoritative completion fold', () => {
     })
   })
 
+  it('includes auxiliary token deltas without counting the native summary twice', () => {
+    const usage = { inputTokens: 10, outputTokens: 20 }
+    const events = [start,
+      event('dsh-gate/aux-usage', 1, { requestId: 'a', compactionId: 'c', usage, settled: false }),
+      event('dsh-gate/aux-usage', 2, { requestId: 'a', compactionId: 'c', usage, settled: true }),
+      event('compaction/summary', 3, { compactionId: 'c', usage }),
+      event('dsh-gate/aux-usage', 4, { requestId: 'title', usage, settled: true }),
+    ]
+    expect(progressHeartbeat(state(events), 0).tokenDelta).toMatchObject({ uncachedInputTokens: 20, outputTokens: 40 })
+    expect(progressHeartbeat(state(events), 1).tokenDelta).toMatchObject({ uncachedInputTokens: 10, outputTokens: 20 })
+  })
+
   it('returns a compact progress heartbeat with tool counts and cursor-scoped token deltas', () => {
     const events = [
       start,

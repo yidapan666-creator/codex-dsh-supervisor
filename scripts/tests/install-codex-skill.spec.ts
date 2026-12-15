@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readlink, symlink, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -12,7 +12,31 @@ describe('Codex skill installer', () => {
       help: false,
       target: '/tmp/personal-skills',
       force: true,
+      link: false,
     })
+  })
+
+  it('links only when explicitly requested', () => {
+    expect(parseArgs(['--target', '/tmp/skills', '--link']).link).toBe(true)
+  })
+
+  it('preserves backup symlinks and existing archives with matching names', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-gate-legacy-'))
+    try {
+      const target = join(root, 'skills')
+      const name = 'codex-dsh-supervisor.backup-old'
+      const archive = join(backupDirectoryFor(target), name)
+      await mkdir(target)
+      await mkdir(backupDirectoryFor(target), { recursive: true })
+      await symlink('/earlier', archive)
+      await symlink('/later', join(target, name))
+      const [moved] = await migrateLegacyBackups(target)
+      expect(await readlink(archive)).toBe('/earlier')
+      expect(await readlink(moved)).toBe('/later')
+      expect(await readdir(target)).toEqual([])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('stores backups outside the discoverable skills directory', () => {

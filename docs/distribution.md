@@ -1,6 +1,6 @@
 # Distribution and installation
 
-Codex DSH Supervisor supports three acquisition paths. The published package
+Codex MCP Harness supports three acquisition paths. The published package
 and installed command retain their `dsh-gate` names for compatibility. All
 paths converge on the same bootstrap, doctor, Host lifecycle, supervisor plugin,
 and exact DSH commit.

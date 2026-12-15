@@ -55,6 +55,55 @@ describe.skipIf(!available)('pinned native tool scheduler + Host authority compo
       expect((await h.authority.inspect(sessionId, runId))).toMatchObject({ remainingEffects: 0, activeEffects: 0 })
     } finally { await h.close(); await rm(cwd, { recursive: true, force: true }) }
   })
+  it('keeps native reports and stop requests available while paused; follow-up work needs a live grant', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-native-coordination-')); const h = await setup(cwd)
+    const abort = new AbortController()
+    const deliveries: string[] = []
+    const [{ installReportTool }, { apply: installControl }] = await Promise.all([
+      load('packages/subagent/tool-subagent-report/lib/index.js'), load('packages/subagent/tool-subagent-control/lib/index.js'),
+    ])
+    const rootAgent = { id: 'root', session: h.root }
+    const childAgent = { id: 'child', session: h.child }
+    // Native adapters and scheduler, with an isolated delivery service (no provider).
+    const service = { subagents: {
+      reportFrom: async (agent: unknown) => { expect(agent).toBe(childAgent); deliveries.push('report'); return 'report-1' },
+      interrupt: (id: string, caller: { agent: unknown }) => { expect(id).toBe('child'); expect(caller.agent).toBe(rootAgent); deliveries.push('interrupt') },
+      followup: async (agent: unknown, id: string) => { expect(agent).toBe(rootAgent); expect(id).toBe('child'); deliveries.push('followup'); return 'followup-1' },
+    } }
+    const disposeReport = installReportTool(h.ctx, service, 'next-step')
+    installControl({ tools: h.ctx.tools, ...service })
+    const call = (name: string, args: object, agent = rootAgent) => h.ctx.tools.execute({ name, arguments: args, callId: name, agent, signal: abort.signal })
+    try {
+      await h.authority.control({ ...address, action: 'pause', expectedGeneration: 0 }, ['.'], true)
+      const reporting = call('report', { output: 'Finding for Root.' }, childAgent)
+      const stopping = call('interrupt_agent', { agent_id: 'child' })
+      await sleep()
+      // Abort before assertion on the old broken implementation, avoiding a hanging test.
+      if (deliveries.length !== 2) abort.abort()
+      expect((await reporting).isError).toBe(false)
+      expect((await stopping).isError).toBe(false)
+      expect(deliveries).toEqual(['report', 'interrupt'])
+      const followup = call('send_message', { subagent_id: 'child', message: 'Apply the reviewed correction.' })
+      await sleep(); expect(deliveries).not.toContain('followup')
+      const rejectedReview = await h.authority.proposal(sessionId, runId)
+      await h.authority.control({ ...address, action: 'grant', expectedGeneration: 2, judgment: { asOfSeq: 2, decision: 'continue', workstreamId: 'API', doneWhenIndex: 0, evidence: 'Fresh fixture observation supports this phase.', nextExpected: 'Complete the phase.' }, phase: 'W1: proposed correction', paths: ['.'] }, ['.'], true)
+      await sleep(); expect(deliveries).not.toContain('followup')
+      await h.authority.resolveReview(sessionId, runId, rejectedReview, false)
+      expect((await followup).isError).toBe(true)
+      expect(deliveries).not.toContain('followup')
+      const revisedReview = await h.authority.proposal(sessionId, runId)
+      await h.authority.control({ ...address, action: 'grant', expectedGeneration: 5, judgment: { asOfSeq: 5, decision: 'continue', workstreamId: 'API', doneWhenIndex: 0, evidence: 'Fresh fixture observation supports this phase.', nextExpected: 'Complete the phase.' }, phase: 'W1: revised correction', paths: ['.'] }, ['.'], true)
+      const revisedFollowup = call('send_message', { subagent_id: 'child', message: 'Apply the revised correction.' })
+      await sleep(); expect(deliveries).not.toContain('followup')
+      expect(await h.authority.resolveReview(sessionId, runId, revisedReview, true)).toBe(true)
+      expect((await revisedFollowup).isError).toBe(false)
+      expect(deliveries).toEqual(['report', 'interrupt', 'followup'])
+      expect((await h.run(h.child)).isError).toBe(false)
+      expect((await call('report', { output: 'Correction integrated; ready for Root verification.' }, childAgent)).isError).toBe(false)
+      expect((await h.authority.inspect(sessionId, runId)).remainingEffects).toBe(30)
+    } finally { abort.abort(); disposeReport(); await h.close(); await rm(cwd, { recursive: true, force: true }) }
+  })
+
   it('fails closed when an effectful child cannot recover its cold Root authority', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-native-parent-')); const h = await setup(cwd)
     try {

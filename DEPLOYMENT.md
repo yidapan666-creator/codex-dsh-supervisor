@@ -1,6 +1,6 @@
-# Deploying Codex DSH Supervisor
+# Deploying Codex MCP Harness
 
-This guide is the single source of truth for turning a fresh Codex DSH Supervisor checkout
+This guide is the single source of truth for turning a fresh Codex MCP Harness checkout
 into a running deployment: one deterministic bootstrap, one doctor, and one
 explicit Host start. It is written for both human operators and AI operators —
 every command below is copy-pasteable and none of them improvise source edits.

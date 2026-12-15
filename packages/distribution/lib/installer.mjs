@@ -17,7 +17,7 @@ const RELEASE_BASE = 'https://github.com/yidapan666-creator/codex-dsh-supervisor
 
 export function usageText() {
   return [
-    'dsh-gate — install and operate the durable DSH supervision bridge',
+    'Codex MCP Harness — install and operate with the dsh-gate compatibility CLI',
     '',
     'Usage:',
     '  dsh-gate setup [--version X | --bundle FILE --sha256 HEX] [options]',

@@ -1,6 +1,6 @@
 # @yidapan666/dsh-gate
 
-Compatibility package and lifecycle CLI for [Codex DSH Supervisor](https://github.com/yidapan666-creator/codex-dsh-supervisor).
+Compatibility package and lifecycle CLI for [Codex MCP Harness](https://github.com/yidapan666-creator/codex-dsh-supervisor).
 
 The npm package and installed `dsh-gate` command keep their existing names so
 current installations and automation continue to work.

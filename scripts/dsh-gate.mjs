@@ -8,7 +8,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, watch } from 'node:fs'
 import { lstat, mkdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,6 +17,7 @@ import {
   DSH_PINNED_COMMIT,
   formatPhaseFailure,
   hostLaunchArgv,
+  hostWatchEnvironment,
   parseCliArgs,
   packageManagerBoundaryEnv,
   planBootstrap,
@@ -550,11 +551,14 @@ async function runHost({ paths, options, hostAction }) {
       // port free — proceed
     }
 
+    const watchEnv = await hostWatchEnvironment(watch, hostPaths.dshHome)
+    if (watchEnv.CHOKIDAR_USEPOLLING) log('Native filesystem watch unavailable. Using polling for Host skill discovery.')
     if (hostAction === 'run') {
       const child = io.spawn(argv[0], argv.slice(1), {
         cwd: hostPaths.root,
         env: {
           ...process.env,
+          ...watchEnv,
           DSH_HOME: hostPaths.dshHome,
           DSH_GATE_RUNTIME_STATE_DIR: hostPaths.stateDir,
           DSH_HOST_TOKEN: hostToken,
@@ -646,6 +650,7 @@ async function runHost({ paths, options, hostAction }) {
       cwd: hostPaths.root,
       env: {
         ...process.env,
+        ...watchEnv,
         DSH_HOME: hostPaths.dshHome,
         DSH_GATE_RUNTIME_STATE_DIR: hostPaths.stateDir,
         DSH_HOST_TOKEN: hostToken,

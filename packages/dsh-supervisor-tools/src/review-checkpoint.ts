@@ -24,7 +24,7 @@ export async function awaitSupervisorReview(
   args: ReviewProposal,
   execution: { agent: unknown; signal: AbortSignal },
   questionId: string,
-): Promise<{ approved: boolean; sessionId: string; runId: string; feedback: string }> {
+): Promise<{ approved: boolean; sessionId: string; runId: string; feedback: string; feedbackTruncated?: true }> {
   if (!['approach', 'public_interface', 'plan_change', 'risk'].includes(args.category)
     || !args.proposal.trim() || args.proposal.length > 768
     || !args.rationale.trim() || args.rationale.length > 768) {
@@ -58,6 +58,7 @@ export async function awaitSupervisorReview(
     sessionId: args.sessionId,
     runId: args.runId,
     feedback: (response?.custom ?? (approved ? 'Proposal approved within existing authority.' : 'Revise and request review again.')).slice(0, 1024),
+    ...(response?.custom?.length ?? 0) > 1024 ? { feedbackTruncated: true as const } : {},
   }
 }
 
@@ -117,8 +118,12 @@ export function allowedDuringReview(name: string, args: unknown, isRoot: boolean
   }
   if (['read', 'read_image', 'glob', 'grep', 'terminal_read', 'terminal_list'].includes(name)) return true
   if (name === 'str_replace_editor') return object(args).command === 'view'
+  // Native report/interrupt adapters enforce the actual live sender and parent lineage.
+  // Reporting and stopping work must remain possible while effect authority is closed.
+  if (name === 'report') return !isRoot
+  if (name === 'interrupt_agent') return isRoot
   if (!isRoot) return false
-  if (['supervisor_review', 'supervisor_progress', 'supervisor_report_failure'].includes(name)) return true
+  if (['supervisor_memory_read', 'supervisor_memory_update', 'supervisor_review', 'supervisor_progress', 'supervisor_report_failure'].includes(name)) return true
   return name === 'supervisor_handoff'
     && ['blocked', 'major_checkpoint', 'escalation_required', 'failed'].includes(String(object(args).status))
 }

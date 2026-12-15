@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { arch, platform, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -60,7 +60,34 @@ async function copyWorkspaceDependencies(destination) {
   }
 }
 
+// The upstream CSS compiler embeds its absolute checkout in region comments.
+// Strip only the recognized prefix in staged JS. Never edit the running Host.
+export function sanitizeClient(code, checkout) {
+  const prefix = checkout + sep
+  const cleaned = code.replace(/^([ \t]*\/\/#region \\0dsh-(?:inline-)?css:)([^\r\n]*)/gm,
+    (_, label, file) => {
+      if (file.startsWith(prefix)) file = file.slice(prefix.length)
+      if (/^(?:[\\/]|[A-Za-z]:|file:|\.\.[\\/])/.test(file))
+        throw Error('Unknown absolute CSS source in staged output')
+      return label + file
+    })
+  if (cleaned.includes(prefix)) throw Error('Unexpected local path in staged client')
+  return cleaned
+}
+
+async function scrubClients(directory, checkout) {
+  for (const entry of await readdir(directory, {withFileTypes:true})) {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) await scrubClients(path, checkout)
+    if (!entry.isFile() || !/\.[cm]?js$/.test(entry.name)) continue
+    const code = await readFile(path, 'utf8')
+    const clean = sanitizeClient(code, checkout)
+    if (clean !== code) await writeFile(path, clean)
+  }
+}
+
 async function copyDshBuildOutputs(source, destination) {
+  const checkout = await realpath(source)
   const visit = async relativeDirectory => {
     const directory = join(source, relativeDirectory)
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -68,6 +95,7 @@ async function copyDshBuildOutputs(source, destination) {
       const relativePath = join(relativeDirectory, entry.name)
       if (entry.name === 'lib') {
         await cp(join(source, relativePath), join(destination, relativePath), { recursive: true, dereference: false, verbatimSymlinks: true })
+        await scrubClients(join(destination, relativePath), checkout)
       } else {
         await visit(relativePath)
       }

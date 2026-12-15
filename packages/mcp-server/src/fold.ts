@@ -1,3 +1,7 @@
+import { generatedContext } from '../../dsh-supervisor-tools/run-control-protocol.mjs'
+import { bashVerification } from '../../dsh-supervisor-tools/verification.mjs'
+import { usageSample, meteredCompactions } from '../../dsh-supervisor-tools/token-usage.mjs'
+import { terminalHandoffBoundaryError } from '../../dsh-supervisor-tools/terminal-boundary.mjs'
 import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
 import {
   compareDecision, DEFAULT_DECISION_POLICY, evaluateDecision,
@@ -111,7 +115,7 @@ function eventText(event: DshEvent): string {
 }
 
 function taskPacketTexts(event: DshEvent): string[] {
-  if (event.type === 'user/message') return [eventText(event)]
+  if (event.type === 'user/message') return generatedContext(event) ? [] : [eventText(event)]
   if (event.type !== 'agent/inbox/spliced') return []
   const inserted = (event.data as { inserted?: unknown }).inserted
   if (!Array.isArray(inserted)) return []
@@ -261,23 +265,15 @@ const MUTATING_TOOLS: Record<string, { pathKey: string; mutatingCommands?: Reado
   },
 }
 
-/** Command first-tokens treated as targeted verification (build, test, typecheck, lint). */
-const VERIFICATION_TOKENS = new Set([
-  'pnpm', 'npm', 'yarn', 'npx', 'bun', 'deno', 'tsc', 'vitest', 'jest', 'mocha',
-  'eslint', 'prettier', 'make', 'gradle', 'mvn', 'ant', 'cargo', 'go', 'dotnet',
-  'pytest', 'mypy', 'ruff',
-])
-const VERIFICATION_ACTIONS = new Set(['build', 'check', 'lint', 'pack', 'run', 'test', 'typecheck', 'verify'])
-
 const MAX_PATH_LABEL = 200
 const MAX_ACTIVITY_FILES = 10
 const MAX_ACTIVITY_COMMANDS = 5
-const MAX_COMMAND_LABEL = 60
 const MAX_TOOL_NAME_LABEL = 64
 const MAX_ACTIVITY_TOOL_NAMES = 32
 const CLASSIFIED_NON_MUTATING_TOOLS = new Set([
   'read', 'view', 'grep', 'glob', 'find', 'ls',
   'run_code',
+  'supervisor_memory_read', 'supervisor_memory_update',
   'supervisor_progress', 'supervisor_handoff', 'supervisor_report_failure', 'supervisor_review',
 ])
 
@@ -316,35 +312,11 @@ function mutatingFilePath(name: string, argsText: string, workspaceCwd: string |
   return typeof raw === 'string' ? projectRelativePath(workspaceCwd, raw, limit) : undefined
 }
 
-function verificationCommandLabels(name: string, argsText: string): string[] {
-  if (name !== 'bash') return []
-  let args: Record<string, unknown>
-  try { args = JSON.parse(argsText) as Record<string, unknown> } catch { return [] }
-  const command = args.command
-  if (typeof command !== 'string') return []
-  const labels = new Set<string>()
-  // Only inspect commands separated by success-dependent `&&`/newlines. We do
-  // not infer per-command outcomes across `||`, pipes, or arbitrary shell syntax.
-  for (const segment of command.split(/&&|\n/)) {
-    if (/\|\||(?<!\|)\|(?!\|)/.test(segment)) continue
-    const tokens = segment.trim().split(/\s+/)
-    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? '')) tokens.shift()
-    const first = tokens[0]?.toLowerCase()
-    if (first === undefined) continue
-    let label: string | undefined
-    if (first === 'test') {
-      const flag = tokens[1]?.toLowerCase()
-      label = flag === '-e' || flag === '-f' || flag === '-s' ? `test ${flag}` : 'test'
-    } else if (first === 'git' && tokens[1]?.toLowerCase() === 'diff' && tokens.includes('--check')) {
-      label = 'git diff --check'
-    } else if (VERIFICATION_TOKENS.has(first)) {
-      const action = tokens.slice(1).map(token => token.toLowerCase()).find(token => VERIFICATION_ACTIONS.has(token))
-      label = action === undefined ? first : `${first} ${action}`
-    }
-    const cleaned = label === undefined ? undefined : cleanLabel(label, MAX_COMMAND_LABEL)
-    if (cleaned !== undefined) labels.add(cleaned)
-  }
-  return [...labels]
+function verificationFor(call: FoldToolCall, result: CorrelatedResult | undefined) {
+  if (call.name !== 'bash') return undefined
+  let args: unknown
+  try { args = JSON.parse(call.argumentsText) } catch { return undefined }
+  return bashVerification(args, result?.outcome, result?.event.data)
 }
 
 function workspaceChangesFromResult(event: DshEvent | undefined, limit = MAX_PATH_LABEL): {
@@ -370,14 +342,16 @@ function workspaceChangesFromResult(event: DshEvent | undefined, limit = MAX_PAT
   return { total: raw.total as number, files, truncated }
 }
 
+interface CorrelatedResult { outcome: RuntimeToolOutcome; event: DshEvent }
+
 /** First correlated runtime outcome for each call id, indexed once per scope. */
-function callOutcomes(events: readonly DshEvent[], fromSeq: number, toSeq: number): Map<string, RuntimeToolOutcome> {
-  const outcomeById = new Map<string, RuntimeToolOutcome>()
+function callOutcomes(events: readonly DshEvent[], fromSeq: number, toSeq: number): Map<string, CorrelatedResult> {
+  const outcomeById = new Map<string, CorrelatedResult>()
   for (const event of events) {
     if (event.seq < fromSeq || event.seq > toSeq) continue
     const result = foldToolResult(event)
     if (result === undefined || outcomeById.has(result.callId)) continue
-    outcomeById.set(result.callId, result.outcome)
+    outcomeById.set(result.callId, { outcome: result.outcome, event })
   }
   return outcomeById
 }
@@ -470,14 +444,16 @@ export function projectActivityIn(
       coverage = 'partial'
     }
     if (!(name in MUTATING_TOOLS) && !CLASSIFIED_NON_MUTATING_TOOLS.has(name)) coverage = 'partial'
-    const outcome = outcomes.get(call.callId)
+    const result = outcomes.get(call.callId)
+    const outcome = result?.outcome
     if (outcome === 'passed') {
       const path = mutatingFilePath(name, call.argumentsText, workspaceCwd)
       if (path !== undefined) editFiles.add(path)
     }
-    for (const command of verificationCommandLabels(name, call.argumentsText)) {
+    const check = verificationFor(call, result)
+    if (check) for (const command of check.labels) {
       verificationCommands.add(command)
-      verificationEvidence.set(command, outcome ?? 'pending')
+      verificationEvidence.set(command, check.outcome)
     }
     if (name === 'supervisor_progress' || name === 'supervisor_handoff') {
       const evidence = workspaceChangesFromResult(toolResultFor(events, call.callId, toSeq + 1))
@@ -525,39 +501,13 @@ const zeroTokens = (): TokenBuckets => ({
   cacheWriteTokens: 0,
 })
 
-function tokenNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
-}
-
-function usageSample(event: DshEvent): { key: string; buckets: TokenBuckets } | undefined {
-  const data = event.data as { turn?: unknown; step?: unknown; chunk?: unknown; usage?: unknown }
-  if (typeof data.turn !== 'number' || typeof data.step !== 'number') return undefined
-  const usage = event.type === 'assistant/chunk'
-    && typeof data.chunk === 'object' && data.chunk !== null
-    && (data.chunk as { type?: unknown }).type === 'usage'
-    ? (data.chunk as { usage?: unknown }).usage
-    : event.type === 'assistant/message' ? data.usage : undefined
-  if (typeof usage !== 'object' || usage === null) return undefined
-  const value = usage as Record<string, unknown>
-  const uncachedInputTokens = tokenNumber(value.inputTokens)
-  const outputTokens = tokenNumber(value.outputTokens)
-  if (uncachedInputTokens === undefined || outputTokens === undefined) return undefined
-  return {
-    key: `${String(data.turn)}:${String(data.step)}`,
-    buckets: {
-      uncachedInputTokens,
-      outputTokens,
-      cacheReadTokens: tokenNumber(value.cacheReadTokens) ?? 0,
-      cacheWriteTokens: tokenNumber(value.cacheWriteTokens) ?? 0,
-    },
-  }
-}
-
 /** Mirrors DSH's tokenUsage replacement semantics without creating a second metrics store. */
 function tokensAt(events: readonly DshEvent[], asOfSeq: number): TokenBuckets {
   const samples = new Map<string, TokenBuckets>()
+  const metered = meteredCompactions(events, asOfSeq)
   for (const event of events) {
     if (event.seq > asOfSeq) break
+    if (event.type === 'compaction/summary' && metered.has(String((event.data as { compactionId?: string }).compactionId))) continue
     const sample = usageSample(event)
     if (sample !== undefined) samples.set(sample.key, sample.buckets)
   }
@@ -663,19 +613,15 @@ function reviewSignalsFor(state: TaskRuntimeState, current: Observation, fromSeq
   let negativeVerification = false
   const boundarySeq = taskBoundarySeq(state.events) ?? fromSeq
   const outcomes = callOutcomes(state.events, boundarySeq, current.asOfSeq)
-  const resultSeqs = new Map<string, number>()
-  for (const event of state.events) {
-    const result = foldToolResult(event)
-    if (result !== undefined && event.seq <= current.asOfSeq) resultSeqs.set(result.callId, event.seq)
-  }
   let uncertainMutation = false
   // Match before the normal activity preview is truncated. Shell/unclassified
   // effects remain a coverage gap until a Host Git-baseline snapshot is present.
   for (const call of foldToolCalls(state.events, boundarySeq, current.asOfSeq)) {
-    if (call.event.seq <= fromSeq && (resultSeqs.get(call.callId) ?? -1) <= fromSeq) continue
+    const result = outcomes.get(call.callId)
+    if (call.event.seq <= fromSeq && (result?.event.seq ?? -1) <= fromSeq) continue
     const paths: string[] = []
-    if (call.name in MUTATING_TOOLS && (outcomes.get(call.callId) ?? 'pending') === 'pending') uncertainMutation = true
-    if (outcomes.get(call.callId) === 'passed') {
+    if (call.name in MUTATING_TOOLS && (result?.outcome ?? 'pending') === 'pending') uncertainMutation = true
+    if (result?.outcome === 'passed') {
       const path = mutatingFilePath(call.name, call.argumentsText, state.cwd, 256)
       if (path !== undefined) {
         paths.push(path)
@@ -688,17 +634,18 @@ function reviewSignalsFor(state: TaskRuntimeState, current: Observation, fromSeq
     for (const path of paths) {
       if (watch.some(prefix => path === prefix || path.startsWith(`${prefix}/`))) watchedFiles.add(path)
     }
-    if (verificationCommandLabels(call.name, call.argumentsText).length > 0 && outcomes.get(call.callId) !== 'passed') {
-      negativeVerification = true
-    }
+    const check = verificationFor(call, result)
+    if (check && check.labels.length > 0 && check.outcome !== 'passed') negativeVerification = true
   }
   const latest = current.supervisorProgress
   const evidence = latest?.reviewEvidence
-  const summaryCoverage = latest?.reviewEvidenceInvalid === true ? 'INVALID' as const
+  const issues = current.executionAuthority?.reviewIssues
+  const summaryCoverage = latest?.reviewEvidenceInvalid === true || (issues?.invalidRecords ?? 0) > 0 ? 'INVALID' as const
     : evidence === undefined ? 'MISSING' as const
     : evidence.criteria.length === 0 || Object.values(evidence.omitted).some(count => count > 0)
       ? 'INCOMPLETE' as const : 'PROVIDED' as const
   const reasons: NonNullable<Observation['reviewSignals']>['reasons'] = []
+  if ((issues?.openCount ?? 0) > 0) reasons.push('UNRESOLVED_REVIEW_ISSUES')
   if (watchedFiles.size > 0) reasons.push('WATCHED_PATH_CHANGED')
   if (negativeVerification) reasons.push('NEGATIVE_VERIFICATION')
   const milestone = packet === undefined ? undefined : latestSupervisorProgress(state.events, packet)
@@ -802,16 +749,24 @@ function parsedResult(event: DshEvent): unknown {
   try { return JSON.parse(text) } catch { return undefined }
 }
 
-function acceptedSupervisorProgressRecords(
+export function acceptedSupervisorProgressRecords(
   events: readonly DshEvent[],
   packet: TaskPacket,
 ): Array<{ progress: SupervisorProgress; seq: number }> {
   const boundarySeq = taskBoundarySeq(events) ?? -1
   const calls = foldToolCalls(events, boundarySeq).filter(call => call.name === 'supervisor_progress')
+  if (calls.length === 0) return []
   const records: Array<{ progress: SupervisorProgress; seq: number }> = []
+  // Index successful responses once. Concurrent calls can finish out of order.
+  const responses = new Map<string, DshEvent>()
+  for (const event of events) {
+    if (event.seq <= boundarySeq) continue
+    const result = foldToolResult(event)
+    if (result !== undefined && !result.failed) responses.set(result.callId, event)
+  }
   for (const call of calls) {
-    const result = toolResultFor(events, call.callId, Number.POSITIVE_INFINITY)
-    if (result === undefined) continue
+    const result = responses.get(call.callId)
+    if (result === undefined || result.seq <= call.event.seq) continue
     const output = parsedResult(result) as { accepted?: unknown; progress?: unknown } | undefined
     if (output?.accepted !== true || typeof output.progress !== 'object' || output.progress === null) continue
     const raw = output.progress as Record<string, unknown>
@@ -844,7 +799,7 @@ function acceptedSupervisorProgressRecords(
     })
     if (parsed.success) records.push({ progress: parsed.data, seq: result.seq })
   }
-  return records
+  return records.sort((a, b) => a.seq - b.seq)
 }
 
 function latestSupervisorProgress(events: readonly DshEvent[], packet: TaskPacket): { progress: SupervisorProgress; seq: number } | undefined {
@@ -1070,7 +1025,7 @@ export function supervisorDecisionHistory(
       category, impact: request?.impact ?? 'medium', blocking: request?.blocking ?? progress.needsSupervisor,
       request: request?.request ?? progress.nextAction,
       timing: outcome.timing, audience: outcome.audience, action: outcome.action, reasonCode: outcome.reasonCode,
-      handled: state.events.some(event => event.type === 'user/message' && event.seq > seq),
+      handled: state.events.some(event => event.type === 'user/message' && !generatedContext(event) && event.seq > seq),
       ...comparison.shadow === undefined ? {} : { shadow: {
         policyVersion: comparison.shadow.policyVersion,
         timing: comparison.shadow.timing,
@@ -1135,6 +1090,13 @@ function handoffObservation(
         boundarySeq: turnEnd.seq, summary: 'Completed handoff lacks the required full review evidence table.',
         failure: { kind: 'PROTOCOL_ERROR', message: error, retryable: true },
       }
+    }
+    const boundaryError = terminalHandoffBoundaryError(state.events, turnEnd, result,
+      packet.schemaVersion === 2 && handoff.status === 'completed' ? packet.executionReviewContract : undefined)
+    if (boundaryError !== undefined) return {
+      ...base(state, packet), status: 'FAILED', stage: 'stale-handoff', boundarySeq: turnEnd.seq,
+      summary: 'The handoff is not valid at the current completion boundary.',
+      failure: { kind: 'PROTOCOL_ERROR', message: boundaryError, retryable: true },
     }
     const finalReview = finalReviewSchema.safeParse(handoff.finalReview)
     const truncated = new Set<HandoffTruncatedField>()
@@ -1300,6 +1262,53 @@ function budgetTurnObservation(
   }
 }
 
+// Replay only the current turn since guidance, independent of observation cursors.
+// A later success clears that exact check. Overlapping attempts are not retries.
+function verificationRetry(events: readonly DshEvent[], after: number, sessionId: string, runId: string): Observation['verificationRetry'] {
+  const calls = new Map<string, FoldToolCall>()
+  const seen = new Set<string>()
+  const failed = new Map<string, { first: number; retry?: NonNullable<Observation['verificationRetry']> }>()
+  for (const event of events) {
+    if (event.seq <= after) continue
+    if (event.type === 'tool/call') {
+      const call = foldToolCall(event)
+      if (!call || seen.has(call.callId)) continue
+      seen.add(call.callId)
+      if (call.name === 'bash' || call.name === 'supervisor_review') calls.set(call.callId, call)
+      continue
+    }
+    if (event.type !== 'tool/result') continue
+    const result = foldToolResult(event)
+    if (!result) continue
+    const call = calls.get(result.callId)
+    if (!call) continue
+    calls.delete(result.callId)
+    if (call.name === 'supervisor_review') {
+      const answer = parsedResult(event) as { approved?: unknown; sessionId?: unknown; runId?: unknown } | undefined
+      if (result.outcome === 'passed' && answer?.approved === true && answer.sessionId === sessionId && answer.runId === runId) {
+        failed.clear()
+        calls.clear()
+      }
+      continue
+    }
+    const check = verificationFor(call, { outcome: result.outcome, event })
+    if (check?.retryKey === undefined || check.outcome === 'pending') continue
+    const key = check.retryKey
+    if (check.outcome === 'passed') {
+      failed.delete(key)
+      continue
+    }
+    const prior = failed.get(key)
+    if (!prior) failed.set(key, { first: event.seq })
+    else if (!prior.retry && call.event.seq > prior.first) {
+      prior.retry = { source: 'ROOT_BASH_RESULT', command: check.labels[0]!,
+        firstResultSeq: prior.first, secondResultSeq: event.seq }
+    }
+  }
+  for (const entry of failed.values()) if (entry.retry) return entry.retry
+  return undefined
+}
+
 function deriveObservationRaw(state: TaskRuntimeState, decisionPolicy: DecisionPolicy, shadowPolicy?: DecisionPolicy): Observation {
   const boundary = taskPacketBoundary(state.events)
   const packet = boundary?.packet
@@ -1307,7 +1316,7 @@ function deriveObservationRaw(state: TaskRuntimeState, decisionPolicy: DecisionP
   const records = packet === undefined ? [] : acceptedSupervisorProgressRecords(state.events, packet)
   const progressRecord = records.at(-1)
   const guidanceSeq = state.events.reduce((seq, event) =>
-    event.type === 'user/message' ? Math.max(seq, event.seq) : seq, -1)
+    event.type === 'user/message' && !generatedContext(event) ? Math.max(seq, event.seq) : seq, -1)
   const pendingRisks = commonBase.supervision?.mode === 'reviewed'
     ? records.filter(record => record.seq > guidanceSeq
       && (record.progress.riskLevel === 'high' || record.progress.riskLevel === 'critical'))
@@ -1444,6 +1453,14 @@ function deriveObservationRaw(state: TaskRuntimeState, decisionPolicy: DecisionP
         : progress.decision?.request ?? progress.milestone,
     }
   }
+  if (turnRunning && packet.schemaVersion === 2 && packet.supervisionMode === 'reviewed') {
+    const retry = verificationRetry(scopedState.events, Math.max(turnStart.seq, guidanceSeq), packet.sessionId, packet.runId)
+    if (retry) return {
+      ...common, status: 'SUPERVISOR_REQUIRED', stage: 'verification-retry', boundarySeq: retry.secondResultSeq,
+      verificationRetry: retry, decision: evaluateDecision({ signal: 'VERIFICATION_RETRY' }, decisionPolicy),
+      summary: `Repeated failure indicated for ${retry.command}. Inspect both results and revisit the plan before another attempt. This notice does not pause execution or change authority.`,
+    }
+  }
   return {
     ...common, ...workerContext, status: 'WAITING',
     stage: turnRunning || state.workerState === 'RUNNING' ? 'running' : 'idle',
@@ -1480,4 +1497,40 @@ export function deriveObservation(
 export function timeoutObservation(current: Observation, timeoutMs: number): Observation {
   if (current.status !== 'WAITING') return current
   return { ...current, wait: { reason: 'TIMEOUT', timeoutMs } }
+}
+
+/** Pair a Root report with its own successful Host receipt. The hypothesis
+ * remains a worker claim even when the failure budget was exhausted. */
+export function acceptedFailureReports(events: readonly DshEvent[], boundary: number) {
+  const pending = new Map<string, FoldToolCall>()
+  const records: Array<{ seq: number; kind: 'attempt'; failureSignature: string; summary: string;
+    hypothesis: string; count: number; budget: number; exhausted: boolean }> = []
+  for (const event of events) {
+    if (event.seq <= boundary) continue
+    if (event.type === 'turn/start' || event.type === 'turn/end') pending.clear()
+    const call = foldToolCall(event)
+    if (call) {
+      pending.delete(call.callId)
+      if (call.name === 'supervisor_report_failure') pending.set(call.callId, call)
+      continue
+    }
+    const result = foldToolResult(event)
+    if (!result) continue
+    const report = pending.get(result.callId)
+    pending.delete(result.callId)
+    if (!report || result.outcome !== 'passed' || event.seq <= report.event.seq) continue
+    const receipt = parsedResult(event) as Record<string, unknown> | undefined
+    if (receipt?.accepted !== true || typeof receipt.exhausted !== 'boolean'
+      || typeof receipt.count !== 'number' || !Number.isSafeInteger(receipt.count) || receipt.count < 0
+      || typeof receipt.budget !== 'number' || !Number.isSafeInteger(receipt.budget) || receipt.budget < 1
+      || receipt.exhausted !== (receipt.count >= receipt.budget)) continue
+    try {
+      const { failureSignature, summary, hypothesis } = JSON.parse(report.argumentsText)
+      if (typeof failureSignature !== 'string' || !failureSignature.trim() || failureSignature !== receipt.failureSignature
+        || typeof summary !== 'string' || typeof hypothesis !== 'string') continue
+      records.push({ seq: event.seq, kind: 'attempt', failureSignature, summary, hypothesis,
+        count: receipt.count, budget: receipt.budget, exhausted: receipt.exhausted })
+    } catch { /* Invalid tool input is not a usable attempt. */ }
+  }
+  return records
 }

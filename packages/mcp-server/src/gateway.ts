@@ -1,4 +1,12 @@
+import { bindPreferences, chatPlan, preferencesFile, readPreferences } from './chat-preferences.js'
+import { observedRoute } from '../../dsh-supervisor-tools/token-usage.mjs'
+import { recommend, resolvePlan, selection, type ReasoningInput } from './reasoning.js'
+import { resumeSummary } from '../../dsh-supervisor-tools/working-memory.mjs'
+import { readProject } from '../../dsh-supervisor-tools/project-memory.mjs'
+import { runMemory, memoryHistoryAddress, memoryReadAddress } from './shared-memory.js'
 import { type ExecutionControlInput, type ExecutionState } from './execution-control.js'
+import { projectPlanCheck, routePlanCheck } from './plan-check.js'
+import { buildReviewContext, reviewContextInputSchema, type ReviewContextInput, type ReviewContext } from './review-context.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
@@ -271,25 +279,16 @@ function hookBudgetStop(events: readonly DshEvent[], afterSeq: number, runId: st
   }
 }
 
-/** A direct child belongs to this run only after a post-boundary activation that does not start another run. */
+/** A direct child belongs to this run only after its own post-boundary activation, regardless of copied packet text. */
 function affiliatedChildActivation(
   events: readonly DshEvent[],
-  childSessionId: string,
+  _childSessionId: string,
   rootBoundaryTime: number,
-  runId: string,
+  _runId: string,
 ): DshEvent | undefined {
-  const nested = taskPacketEntries(events).findLast(({ packet, seq }) => {
-    const boundary = events.find(event => event.seq === seq)
-    return packet.schemaVersion === 2 && packet.sessionId === childSessionId
-      && boundary !== undefined && boundary.time >= rootBoundaryTime
-  })
-  if (nested !== undefined && nested.packet.schemaVersion === 2 && nested.packet.runId !== runId) return undefined
-  return events.find((event) => {
-    if (event.type !== 'user/message' || event.time < rootBoundaryTime) return false
-    const packet = parseTaskPacket([event])
-    return packet === undefined || (packet.schemaVersion === 2 && packet.sessionId === childSessionId
-      && packet.runId === runId)
-  })
+  // Parent lineage and the own-event activation window are Host facts; prompt markers are not.
+  const ownStart = (events.findLast(event => event.type === 'session/end-seed')?.seq ?? -1) + 1
+  return events.find(event => event.seq >= ownStart && event.type === 'user/message' && (event.time ?? -1) >= rootBoundaryTime)
 }
 
 export interface GatewayConfig {
@@ -304,6 +303,7 @@ export interface GatewayConfig {
   shadowDecisionPolicy?: DecisionPolicy
   decisionPolicyCatalog?: DecisionPolicy[]
   runJournal?: RunJournal | false
+  chatPreferencesFile?: string
   defaultTaskTokenBudget?: number
   usageMonitor?: UsageMonitorClient | false
 }
@@ -431,6 +431,7 @@ export class GatewayManager {
     }
     return new GatewayManager({
       hostUrls: urls,
+      chatPreferencesFile:preferencesFile,
       hostToken,
       enforceTransportSecurity: true,
       ...env.DSH_HOST_LAUNCH === undefined ? {} : { launch: parseLaunchConfig(env.DSH_HOST_LAUNCH) as HostLaunchConfig },
@@ -639,8 +640,29 @@ export class GatewayManager {
     throw new Error(`session ${taskId} was not found on any reachable configured DSH Host`)
   }
 
+  async prepare(input: { sessionId: string; objective: string; reasoning?:ReasoningInput | undefined; maxDirectChildren?:number | undefined }) {
+    const connection = await this.locate(input.sessionId)
+    const snapshot = await connection.refreshSession(input.sessionId)
+    if (!snapshot.cwd) throw new Error('task session has no authoritative cwd')
+    const project = await readProject(snapshot.cwd, input.objective, input.sessionId)
+    const saved = this.chatPreferences()
+    const modelPlan = saved || input.reasoning || input.maxDirectChildren !== undefined
+      ? resolvePlan(chatPlan(saved,input.reasoning,input.maxDirectChildren),
+        unwrap(await connection.api.sessions.models({sessionId:input.sessionId as SessionId}))) : undefined
+    return { sessionId: input.sessionId, modelCallsUsed: 0, ...project,
+      projectDigest:bindPreferences(project.projectDigest,saved),
+      ...(saved ? {chatPreferences:saved} : {}), ...(modelPlan ? {modelPlan} : {}) }
+  }
+
+  private chatPreferences() {
+    return this.config.chatPreferencesFile ? readPreferences(this.config.chatPreferencesFile).saved : null
+  }
+
   async task(input: SessionAddress & {
+    reasoning?: ReasoningInput | undefined
+    projectDigest?: string | undefined
     requestId?: string | undefined
+    rationale?: string | undefined
     objective: string
     writerMode?: 'writer' | 'read_only' | undefined
     reviewWatchPaths?: string[] | undefined
@@ -681,7 +703,38 @@ export class GatewayManager {
       }
       writerMode = parentEntry.packet.writerMode
     }
-    let supervisionMode = resolveSupervisionMode(writerMode, input.supervisionMode)
+    const structured = input.executionBrief?.deliverable !== undefined || input.executionBrief?.workstreams.some(s => s.units)
+    if (structured && !input.parentRunId) {
+      const absent = (v: string[] | undefined) => !v?.length || v.some(t => !t.trim())
+      if (!input.projectDigest || !input.rationale?.trim() || !input.objective.trim()
+        || absent(input.constraints) || absent(input.acceptanceCriteria) || absent(input.verification)
+        || absent(input.escalationConditions) || (writerMode === 'writer' && absent(input.allowedScope))) {
+        throw new Error('Structured task requires dsh_prepare projectDigest, rationale, objective, constraints, acceptanceCriteria, verification, escalationConditions and explicit writer allowedScope')
+      }
+    }
+    const prior = input.requestId && taskPacketEntries(snapshot.events).find(({packet}) =>
+      packet.schemaVersion === 2 && packet.requestId === input.requestId)?.packet
+    const pinned = parentEntry?.packet.schemaVersion === 2 ? parentEntry.packet.modelPlan : undefined
+    const legacyFlags = input.provider !== undefined || input.model !== undefined || input.reasoningEffort !== undefined
+    const configuredOther = (this.config.defaultProvider ?? 'deepseek-official') !== 'deepseek-official'
+      || !['deepseek-v4-flash','deepseek-flash'].includes(this.config.defaultModel ?? 'deepseek-flash')
+      || (this.config.defaultReasoningEffort ?? 'high') !== 'high'
+    const automatic = structured && !input.parentRunId && !legacyFlags &&
+      (prior ? prior.schemaVersion === 2 && !!prior.modelPlan : !configuredOther)
+    if (input.parentRunId && input.reasoning) throw new Error('A continuation inherits its reasoning plan')
+    if ((input.reasoning || pinned) && legacyFlags) throw new Error('Do not mix a reasoning plan with legacy model flags')
+    if (pinned && input.authority?.maxDirectChildren !== undefined && input.authority.maxDirectChildren !== pinned.maxChildren)
+      throw new Error('A continuation must preserve the child cap')
+    const replay = prior && prior.schemaVersion === 2 ? prior : undefined
+    const saved = !prior && !input.parentRunId && input.projectDigest ? this.chatPreferences() : null
+    const useSaved = !!saved && !legacyFlags && !configuredOther && input.supervisionMode !== 'delegated'
+    const proposal = !prior && (input.reasoning || automatic || useSaved)
+      ? chatPlan(saved,input.reasoning,input.authority?.maxDirectChildren) : undefined
+    const childLimit = pinned?.maxChildren ?? proposal?.maxChildren
+      ?? (replay?.modelPlan && !input.parentRunId ? input.authority?.maxDirectChildren ?? replay.modelPlan.maxChildren : undefined)
+    const detailed = !!proposal || (!!replay?.modelPlan && !input.parentRunId) || structured || input.executionBrief?.reviewEverySteps !== undefined
+      || input.executionBrief?.workstreams.some(s => s.components !== undefined)
+    let supervisionMode = resolveSupervisionMode(writerMode, input.supervisionMode ?? (detailed ? 'reviewed' : undefined))
     let terminalReviewContract = supervisionMode === 'reviewed' ? 'criteria-v1' as const : undefined
     if (writerMode === 'writer' && this.knownUrls.length !== 1) {
       throw new Error('writer admission requires exactly one configured DSH Host; use read_only or isolate each writer in an independent worktree and single-Host deployment')
@@ -702,9 +755,8 @@ export class GatewayManager {
     if (recoveryCapsule !== undefined && recoveryCapsule.parentRunId !== input.parentRunId) {
       throw new Error(`recoveryCapsule parentRunId ${recoveryCapsule.parentRunId} does not match continuation parentRunId ${String(input.parentRunId)}`)
     }
-    const budget = input.tokenBudget ?? (this.config.defaultTaskTokenBudget === undefined
-      ? undefined
-      : { maxTokens: this.config.defaultTaskTokenBudget })
+    const defaultLimit = replay ? replay.budget?.maxTokens : saved?.maxTokens ?? this.config.defaultTaskTokenBudget
+    const budget = input.tokenBudget ?? (defaultLimit === undefined ? undefined : {maxTokens:defaultLimit})
     const instructions = normalizeTaskInstructions({
       writerMode,
       allowedScope: input.allowedScope,
@@ -712,7 +764,7 @@ export class GatewayManager {
       acceptanceCriteria: input.acceptanceCriteria,
       verification: input.verification,
       escalationConditions: input.escalationConditions,
-      authority: input.authority,
+      authority: childLimit === undefined ? input.authority : {...input.authority,maxDirectChildren:childLimit},
     })
     const proposedExecutionBrief = normalizeExecutionBrief(input.objective, input.executionBrief)
     let reviewWatchPaths = input.reviewWatchPaths === undefined ? undefined : reviewWatchPathsSchema.parse(input.reviewWatchPaths)
@@ -743,17 +795,23 @@ export class GatewayManager {
         terminalReviewContract = parentEntry.packet.terminalReviewContract
       }
     }
+    if (detailed && (supervisionMode !== 'reviewed' || terminalReviewContract !== 'criteria-v1')) {
+      throw new Error('structured briefs, components and reviewEverySteps require reviewed supervision with criteria-v1')
+    }
     const requestDigest = createHash('sha256').update(JSON.stringify({
       sessionId,
+      rationale: input.rationale,
+      projectDigest: input.projectDigest,
       objective: input.objective,
       writerMode,
       // Preserve the pre-supervision-mode digest for omitted/default calls so
       // ambiguous admissions created before this upgrade remain reconcilable.
-      supervisionMode: input.supervisionMode,
+      supervisionMode: detailed ? supervisionMode : input.supervisionMode,
       reviewWatchPaths,
       provider: input.provider,
       model: input.model,
       reasoningEffort: input.reasoningEffort,
+      reasoning: input.reasoning,
       context: input.context,
       // Preserve the pre-executionBrief digest for omitted/atomic calls so an
       // ambiguous admission made before this upgrade remains reconcilable.
@@ -785,10 +843,17 @@ export class GatewayManager {
       throw new Error('reviewed supervision currently requires agentPreset "standard": PTC code execution times out while awaiting review. Do not downgrade supervision or redispatch existing work automatically; keep observing any existing run.')
     }
 
+    const project = alreadyVisible ? undefined : await readProject(snapshot.cwd, input.objective, sessionId)
+    if (project && input.projectDigest !== undefined && input.projectDigest !== bindPreferences(project.projectDigest,saved)) {
+      throw new Error('Project memory, objective or chat preferences changed after preparation. Call dsh_prepare again and reconcile before dispatch.')
+    }
+    // Retries and recovery preserve the winning route, even if discovery is unavailable.
+    const modelPlan = alreadyVisible && prior && prior.schemaVersion === 2 ? prior.modelPlan : pinned ??
+      (proposal ? resolvePlan(proposal, unwrap(await connection.api.sessions.models({sessionId:sessionId as SessionId}))) : undefined)
     const reasoningEffort = input.reasoningEffort ?? this.config.defaultReasoningEffort
     let provider = input.provider ?? this.config.defaultProvider
     let model = input.model ?? this.config.defaultModel
-    if (!alreadyVisible && (provider === undefined || model === undefined)) {
+    if (!alreadyVisible && !modelPlan && (provider === undefined || model === undefined)) {
       const models = unwrap(await connection.api.sessions.models({ sessionId: sessionId as SessionId }))
       provider ??= models.current.provider
       model ??= models.current.model
@@ -797,14 +862,27 @@ export class GatewayManager {
     // considers model selection, so discovery must not depend on a live model catalog.
     provider ??= 'dsh-gate-reconcile-existing'
     model ??= 'dsh-gate-reconcile-existing'
-    const modelSelection = {
+    const modelSelection = modelPlan ? selection(modelPlan) : {
       provider,
       model,
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
     }
 
     const runId = randomUUID()
+    // The admission digest covers caller input. Mutable files are sampled
+    // once and the durable winning packet always supplies the receipt.
+    const previous = alreadyVisible ? taskPacketEntries(snapshot.events).find(({ packet }) =>
+      packet.schemaVersion === 2 && packet.requestId === requestId)?.packet : undefined
+    const parent = parentEntry?.packet.schemaVersion === 2 && input.parentRunId
+      ? runMemory(snapshot.events, { sessionId, runId: input.parentRunId }) : undefined
+    const sharedContext = alreadyVisible
+      ? previous?.schemaVersion === 2 ? previous.sharedContext : undefined
+      : { ...project, ...(input.projectDigest ? {projectDigest:input.projectDigest} : {}), origin: input.parentRunId ? 'RECOVERY_CONTINUATION' : 'CODEX_TASK',
+          rationale: input.rationale,
+          ...(parent && 'markdown' in parent && parent.revision ? { parentCheckpoint: parent.markdown } : {}) }
     const packet = taskPacketV2Schema.parse({
+      ...(modelPlan ? {modelPlan} : {}),
+      sharedContext,
       schemaVersion: 2,
       instructionProfile: TASK_INSTRUCTION_PROFILE,
       sessionId,
@@ -866,6 +944,11 @@ export class GatewayManager {
       return {
         schemaVersion: 1,
         hostInstanceId: refreshed.hostInstanceId,
+        ...(admittedPacket?.schemaVersion === 2 && admittedPacket.modelPlan ? {modelPlan:admittedPacket.modelPlan}
+          : !receipt.reconciled && receipt.runId === runId && modelPlan ? {modelPlan} : {}),
+        boardKey: createHash('sha256').update(refreshed.hostInstanceId + ':' + receipt.runId).digest('hex').slice(0, 20),
+        ...(admittedPacket?.schemaVersion === 2 && admittedPacket.sharedContext ? { sharedContext: admittedPacket.sharedContext }
+          : !receipt.reconciled && receipt.runId === runId ? { sharedContext: packet.sharedContext } : {}),
         sessionId,
         taskId: sessionId,
         requestId,
@@ -880,6 +963,8 @@ export class GatewayManager {
         instructionProfile: TASK_INSTRUCTION_PROFILE,
         executionBrief: {
           source: executionBrief.source,
+          ...(executionBrief.reviewEverySteps === undefined ? {} : { reviewEverySteps: executionBrief.reviewEverySteps }),
+          criterionCount: executionBrief.workstreams.reduce((n, stream) => n + stream.doneWhen.length, 0),
           workstreamCount: executionBrief.workstreams.length,
           workstreamIds: executionBrief.workstreams.map(stream => stream.id),
         },
@@ -1192,7 +1277,6 @@ export class GatewayManager {
     snapshot: Parameters<typeof deriveObservation>[0],
     connection: HostConnection,
   ): Promise<Observation> {
-    observation = await this.withExecutionAuthority(observation, snapshot, connection)
     if (observation.budget !== undefined) {
       const state = await connection.tokenBudgetState({
         schemaVersion: 1,
@@ -1210,6 +1294,10 @@ export class GatewayManager {
     const journal = this.runJournal
     const packet = parseTaskPacket(snapshot.events)
     const boundary = taskBoundarySeq(snapshot.events)
+    if (packet?.schemaVersion === 2 && packet.modelPlan && packet.runId === observation.runId && boundary !== undefined) {
+      const prepared = observedRoute(snapshot.events,boundary,packet.modelPlan)
+      observation = {...observation,reasoning:recommend(packet.modelPlan,prepared,observation)}
+    }
     const durableTurnEnd = boundary !== undefined
       && snapshot.events.some(event => event.type === 'turn/end' && event.seq > boundary)
     const journalableFailure = observation.status === 'FAILED'
@@ -1378,6 +1466,7 @@ export class GatewayManager {
     snapshot = validated.snapshot
     observation = validated.observation
     observation = await this.validateRecoveryContinuation(connection, snapshot, observation)
+    observation = await this.withExecutionAuthority(observation, snapshot, connection)
     const recovered: Observation = observation.recovery?.kind === 'CONTINUATION_REQUIRED'
       || observation.stage === 'recovery-effects-truncated'
       || observation.failure?.kind === 'PROTOCOL_ERROR'
@@ -1389,6 +1478,16 @@ export class GatewayManager {
             reason: 'MCP_OR_CODEX_CLIENT_RECONNECTED',
           },
         }
+    // Never mix a new tool result arriving during Host validation with an
+    // earlier observation, or return another run's memory on stale addresses.
+    const frozen = snapshot.events.filter(event => event.seq <= recovered.asOfSeq)
+    const boundary = taskBoundarySeq(frozen)
+    const packet = parseTaskPacket(frozen)
+    if (boundary !== undefined && packet?.schemaVersion === 2 && packet.runId === input.runId
+      && packet.sessionId === sessionId && recovered.failure?.kind !== 'PROTOCOL_ERROR') {
+      const memory = resumeSummary(frozen, sessionId, input.runId, boundary)
+      if (memory) recovered.resumeMemory = memory
+    }
     return this.withRunJournal(recovered, snapshot, connection)
   }
 
@@ -1412,12 +1511,13 @@ export class GatewayManager {
       snapshot = validated.snapshot
       observation = validated.observation
       observation = await this.validateRecoveryContinuation(connection, snapshot, observation)
-      observation = await this.withExecutionAuthority(observation, snapshot, connection)
+      observation = await this.withExecutionAuthority(observation, snapshot, connection, input.afterAsOfSeq)
       if (input.afterAsOfSeq !== undefined && input.afterAsOfSeq > observation.asOfSeq) {
         throw new Error(`afterAsOfSeq ${String(input.afterAsOfSeq)} is ahead of observed asOfSeq ${String(observation.asOfSeq)}`)
       }
       progressFromAsOfSeq ??= observation.asOfSeq
-      const observed = progressObservation(observation, snapshot, progressFromAsOfSeq)
+      // Ordinary mux frames need a routing decision, not a full activity report.
+      // Build the heartbeat only for the authoritative snapshot being delivered.
       if (observation.decision?.timing === 'immediate') {
         // Mux frames make boundaries visible immediately, but reconcile once
         // before returning so missing frames or replay state cannot decide a
@@ -1428,7 +1528,7 @@ export class GatewayManager {
           nextReconcileAt = Date.now() + WAIT_RECONCILE_INTERVAL_MS
           continue
         }
-        return this.withRunJournal(observed, snapshot, connection)
+        return this.withRunJournal(progressObservation(observation, snapshot, progressFromAsOfSeq), snapshot, connection)
       }
       const remaining = cadenceExpired ? 0 : deadline - Date.now()
       if (remaining <= 0) {
@@ -1437,17 +1537,10 @@ export class GatewayManager {
         if (!authoritative) {
           snapshot = await connection.refreshSession(sessionId)
           authoritative = true
-          let finalObservation = this.observationForRun(snapshot, sessionId, input.runId)
-          const finalValidated = await this.validateRunTreeCompletion(connection, snapshot, finalObservation)
-          snapshot = finalValidated.snapshot
-          finalObservation = finalValidated.observation
-          finalObservation = await this.validateRecoveryContinuation(connection, snapshot, finalObservation)
-          const finalObserved = progressObservation(finalObservation, snapshot, progressFromAsOfSeq)
-          const result = finalObservation.decision?.timing !== 'immediate'
-            ? timeoutObservation(finalObserved, timeoutMs)
-            : finalObserved
-          return this.withRunJournal(result, snapshot, connection)
+          cadenceExpired = true
+          continue
         }
+        const observed = progressObservation(observation, snapshot, progressFromAsOfSeq)
         return this.withRunJournal(timeoutObservation(observed, timeoutMs), snapshot, connection)
       }
       const untilReconcile = Math.max(0, nextReconcileAt - Date.now())
@@ -1478,11 +1571,42 @@ export class GatewayManager {
     return observation
   }
 
+  async memory(input: { view?: 'task' | 'checkpoint' | undefined; sessionId: string; runId: string; asOfSeq?: number | undefined; beforeRevision?: number | undefined; limit?: number | undefined }, history = false) {
+    const address = history ? memoryHistoryAddress.parse(input) : memoryReadAddress.parse(input)
+    const connection = await this.locate(address.sessionId)
+    const snapshot = await connection.refreshSession(address.sessionId)
+    return runMemory(snapshot.events, address, history)
+  }
+
+  async reviewContext(input: ReviewContextInput): Promise<ReviewContext> {
+    input = reviewContextInputSchema.parse(input)
+    const connection = await this.locate(input.sessionId)
+    // Copy before awaiting another transport: cached event arrays may advance.
+    const snapshot = structuredClone(await connection.refreshSession(input.sessionId))
+    const packet = parseTaskPacket(snapshot.events)
+    if (snapshot.events.at(-1)?.seq !== input.asOfSeq || packet?.schemaVersion !== 2
+      || packet.sessionId !== input.sessionId || packet.runId !== input.runId
+      || packet.supervisionMode !== 'reviewed' || packet.executionReviewContract !== 'execution-lease-v1') {
+      throw new Error('Review context requires the exact current reviewed run and observation; reobserve without redispatch')
+    }
+    const authority = await connection.executionControl({ sessionId: input.sessionId, runId: input.runId,
+      action: 'status', asOfSeq: input.asOfSeq, ...input.issueCursor === undefined ? {} : { issueCursor: input.issueCursor },
+      ...input.historyCursor === undefined ? {} : { historyCursor: input.historyCursor } })
+    return buildReviewContext(snapshot, authority, input)
+  }
+
   async executionControl(input: ExecutionControlInput): Promise<ExecutionState> {
     const connection = await this.locate(input.sessionId)
     const snapshot = await connection.refreshSession(input.sessionId)
     const observation = this.observationForRun(snapshot, input.sessionId, input.runId)
     if (observation.runId !== input.runId || observation.failure?.stale) throw new Error('Execution control requires the exact current run')
+    if (input.action === 'renew' || (input.action === 'grant' && input.judgment !== undefined)) {
+      const packet = parseTaskPacket(snapshot.events)
+      const j = input.judgment
+      const stream = packet?.schemaVersion === 2 ? packet.executionBrief?.workstreams.find(s => s.id === j?.workstreamId) : undefined
+      if (j === undefined || j.asOfSeq <= (taskBoundarySeq(snapshot.events) ?? -1)
+        || !snapshot.events.some(e => e.seq === j.asOfSeq) || stream === undefined || j.doneWhenIndex >= stream.doneWhen.length) throw new Error('Renewal requires an existing current-run observation and doneWhen judgment')
+    }
     if (input.action === 'record_review') {
       const validated = await this.validateRunTreeCompletion(connection, snapshot, observation)
       if (validated.observation.status !== 'COMPLETED' || validated.observation.asOfSeq !== input.asOfSeq) throw new Error('Independent review requires the exact validated worker completion boundary')
@@ -1493,39 +1617,49 @@ export class GatewayManager {
     return connection.executionControl(input)
   }
 
-  private async withExecutionAuthority(observation: Observation, snapshot: Parameters<typeof deriveObservation>[0], connection: HostConnection): Promise<Observation> {
+  private async withExecutionAuthority(observation: Observation, snapshot: TaskRuntimeState, connection: HostConnection,
+    afterAsOfSeq?: number): Promise<Observation> {
     const packet = parseTaskPacket(snapshot.events)
     if (packet?.schemaVersion !== 2 || packet.executionReviewContract !== 'execution-lease-v1' || packet.runId !== observation.runId) return observation
     const executionAuthority = await connection.executionControl({ sessionId: observation.sessionId, runId: observation.runId, action: 'status' })
+    if (observation.status === 'COMPLETED' && executionAuthority.reviewIssues !== undefined
+      && (executionAuthority.reviewIssues.openCount > 0 || executionAuthority.reviewIssues.invalidRecords > 0)) return {
+      ...observation, executionAuthority, status: 'FAILED', stage: 'terminal-review-evidence',
+      summary: 'Durable unresolved or invalid review evidence prevents completion.',
+      failure: { kind: 'PROTOCOL_ERROR', message: 'Review evidence remains unresolved at the completion boundary.', retryable: true },
+    }
     // Preserve native questions, failures and terminal validation. This separate Host state is not a worker summary.
-    const paused = ['AWAITING_GRANT', 'PAUSED', 'EXPIRED', 'RESTARTED'].includes(executionAuthority.status)
+    const paused = ['AWAITING_GRANT', 'AWAITING_REVIEW', 'PAUSED', 'EXPIRED', 'RESTARTED'].includes(executionAuthority.status)
     if (paused && observation.decision?.timing !== 'immediate') {
       const { wait: _wait, ...withoutTimeout } = observation
       return { ...withoutTimeout, executionAuthority, status: 'SUPERVISOR_REQUIRED',
         summary: 'Host execution authority is closed. Inspect the current phase and doneWhen; explicitly grant, revise or keep paused. No task redispatch is needed.',
         decision: { ...observation.decision!, timing: 'immediate', audience: 'supervisor', action: 'REVIEW_WORKER_REQUEST', reasonCode: 'EXECUTION_AUTHORITY_REQUIRED' } }
     }
-    return { ...observation, executionAuthority }
+    const current = { ...observation, executionAuthority }
+    if (observation.failure || observation.sessionId !== packet.sessionId || observation.stage === 'children-running'
+      || observation.stage === 'child-settlement-unverified') return current
+    return routePlanCheck(current, projectPlanCheck(snapshot, packet, executionAuthority, observation.asOfSeq),
+      this.policiesFor(snapshot).active, afterAsOfSeq)
   }
 
-  async steer(input: SessionAddress & { runId?: string | undefined; message: string }): Promise<Record<string, unknown>> {
+  async steer(input: SessionAddress & { runId?: string | undefined; message: string; planUpdate?: { baseRevision: number; nextStep: string } | undefined }): Promise<Record<string, unknown>> {
+    if (input.runId === undefined) throw new Error('Run control requires an exact runId')
     const sessionId = sessionIdOf(input)
     const connection = await this.locate(sessionId)
     this.assertCurrentRun(await connection.refreshSession(sessionId), input.runId)
-    unwrap(await connection.api.sessions.prompt({
-      sessionId: sessionId as SessionId,
-      mode: 'steer',
-      content: [{ type: 'text', text: input.message }],
-    }))
-    return { accepted: true, sessionId, taskId: sessionId, runId: input.runId }
+    const receipt = await connection.controlRun({ schemaVersion: 1, sessionId, runId: input.runId, action: 'steer', message: input.message,
+      ...input.planUpdate === undefined ? {} : { planUpdate: input.planUpdate } })
+    return { ...receipt, taskId: sessionId, ...input.planUpdate ? { delivery: 'CHECK_CONSUMED_REVISION' } : {} }
   }
 
   async cancel(input: SessionAddress & { runId?: string | undefined }): Promise<Record<string, unknown>> {
+    if (input.runId === undefined) throw new Error('Run control requires an exact runId')
     const sessionId = sessionIdOf(input)
     const connection = await this.locate(sessionId)
     this.assertCurrentRun(await connection.refreshSession(sessionId), input.runId)
-    unwrap(await connection.api.sessions.cancel({ sessionId: sessionId as SessionId }))
-    return { accepted: true, sessionId, taskId: sessionId, runId: input.runId }
+    const receipt = await connection.controlRun({ schemaVersion: 1, sessionId, runId: input.runId, action: 'cancel' })
+    return { ...receipt, taskId: sessionId }
   }
 
   async answerApproval(input: SessionAddress & { runId?: string | undefined; rpcId: string; outcome: 'allowed-once' | 'rejected' }): Promise<Record<string, unknown>> {

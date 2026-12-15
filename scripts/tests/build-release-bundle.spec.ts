@@ -33,3 +33,20 @@ describe('release profile template', () => {
     expect(await readFile(join(destination, 'skills', 'dsh-supervised-worker', 'SKILL.md'), 'utf8')).toContain('dsh-supervised-worker')
   })
 })
+
+import { sanitizeClient } from '../build-release-bundle.mjs'
+describe('staged DSH browser chunks',()=>{
+  const path='/Users/example/project/.dsh-state/dsh'
+  it('redacts only generated absolute CSS paths, preserving code and line numbers',()=>{
+    const file=String.raw`	//#region \0dsh-css:/Users/example/project/.dsh-state/dsh/packages/ui/file.css.mjs
+const css = ".x{color:blue}"
+//#region \0dsh-inline-css:/Users/example/project/.dsh-state/dsh/apps/web/site.css.mjs
+//#endregion`
+    expect(sanitizeClient(file,path)).toBe(file.replaceAll(path+'/',''))
+    expect(sanitizeClient(file.replaceAll(path+'/',''),path)).toBe(file.replaceAll(path+'/',''))
+  })
+  it('refuses unrecognized leaks rather than rewriting executable strings',()=>{
+    expect(()=>sanitizeClient('const data="'+path+'/private"',path)).toThrow('local path')
+    expect(()=>sanitizeClient('//#region '+String.raw`\0dsh-css:/Users/another/elsewhere.css.mjs`,path)).toThrow('CSS')
+  })
+})

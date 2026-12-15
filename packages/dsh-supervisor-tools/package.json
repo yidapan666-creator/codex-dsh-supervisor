@@ -2,7 +2,7 @@
   "name": "@dsh-gate/supervisor-tools",
   "version": "0.1.0",
   "private": true,
-  "description": "DSH-side handoff, artifact, and bounded recovery tools for Codex DSH Supervisor",
+  "description": "DSH-side handoff, artifact, and bounded recovery tools for Codex MCP Harness",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -28,7 +28,20 @@
     "compatibility.mjs",
     "compatibility.d.mts",
     "build-identity.mjs",
-    "build-identity.d.mts"
+    "build-identity.d.mts",
+    "working-memory.mjs",
+    "working-memory.d.mts",
+    "project-memory.mjs",
+    "project-memory.d.mts",
+    "PROJECT.md",
+    "verification.mjs",
+    "verification.d.mts",
+    "token-usage.mjs",
+    "token-usage.d.mts",
+    "terminal-boundary.mjs",
+    "terminal-boundary.d.mts",
+    "run-control-protocol.mjs",
+    "run-control-protocol.d.mts"
   ],
   "dsh": {
     "bundle": {

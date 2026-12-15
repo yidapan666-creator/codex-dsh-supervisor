@@ -174,7 +174,9 @@ export class FakeApi {
         if (this.failModels) throw new Error('model catalog unavailable')
         return this.ok({
           current: { provider: 'test-provider', model: 'test-model' },
-          routable: true, groups: [], failures: [],
+          routable: true, groups: [{id:'deepseek-official',name:'DeepSeek',models:['deepseek-v4-flash','deepseek-v4-pro'].map(id=>({
+            id,name:id,reasoning:{efforts:['off','low','high','max'].map(id=>({id,name:id}))},
+          }))}], failures: [],
         })
       },
       selectModel: async (payload: { sessionId: string; provider: string; model: string; reasoningEffort?: string }) => {

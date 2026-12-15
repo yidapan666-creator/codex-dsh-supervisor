@@ -1,7 +1,7 @@
 {
   "name": "@yidapan666/dsh-gate",
   "version": "0.1.3",
-  "description": "Installer and lifecycle CLI for Codex DSH Supervisor",
+  "description": "Installer and lifecycle CLI for Codex MCP Harness",
   "license": "MIT",
   "type": "module",
   "bin": {

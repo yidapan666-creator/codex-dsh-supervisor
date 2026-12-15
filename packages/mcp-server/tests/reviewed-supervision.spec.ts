@@ -1,79 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { reviewRuntime } from '../../dsh-supervisor-tools/tests/review-runtime.fixture.js'
+import { describe, expect, it, vi } from 'vitest'
 import { awaitSupervisorReview } from '../../dsh-supervisor-tools/src/review-checkpoint.js'
 import { deriveObservation, progressObservation } from '../src/fold.js'
-import { GatewayManager } from '../src/gateway.js'
-import { EXPECTED_GATE_BUILD_ID, HostConnection } from '../src/host.js'
 import {
   observationSchema, TASK_PACKET_END, TASK_PACKET_START,
   type DshEvent, type TaskRuntimeState,
 } from '../src/contracts.js'
 import { FakeApi } from './host.fake.js'
 
-const packet = {
-  schemaVersion: 2, sessionId: 's1',
-  runId: '11111111-1111-4111-8111-111111111111',
-  completionToken: '22222222-2222-4222-8222-222222222222',
-  objective: 'Review a synthetic fixture', writerMode: 'writer', supervisionMode: 'reviewed',
-}
-const event = (type: string, seq: number, data: unknown): DshEvent => ({ type, seq, time: seq * 61_000, data })
-const initial = (overrides: object = {}): DshEvent[] => [
-  event('user/message', 0, { content: [{
-    type: 'text', text: `${TASK_PACKET_START}\n${JSON.stringify({ ...packet, ...overrides })}\n${TASK_PACKET_END}`,
-  }] }),
-  event('turn/start', 1, { turn: 1 }),
-]
-const risk = {
-  sessionId: packet.sessionId, runId: packet.runId, phase: 'implementing',
-  milestone: 'Detected a material risk.', nextAction: 'Review the risk.',
-  needsSupervisor: false, riskLevel: 'critical', risk: 'Public contract may break.',
-}
-const result = (seq: number, callId: string, value: object): DshEvent => event('tool/result', seq, {
-  turn: 1, message: { source: { callId }, content: [{
-    type: 'tool-result', isError: false, content: [{ type: 'text', text: JSON.stringify(value) }],
-  }] },
-})
-const progress = (seq: number, payload: object = risk): DshEvent[] => [
-  event('tool/call', seq, { turn: 1, callId: `p${seq}`, name: 'supervisor_progress', arguments: JSON.stringify(payload) }),
-  result(seq + 1, `p${seq}`, { accepted: true, progress: payload }),
-]
-const end = (seq: number, kind = 'completed'): DshEvent => event('turn/end', seq, { turn: 1, reason: { kind } })
-const handoff = (): DshEvent[] => {
-  const args = {
-    sessionId: packet.sessionId, runId: packet.runId, completionToken: packet.completionToken,
-    status: 'completed', stage: 'done', summary: 'Fixture finished.', files: [], verification: [],
-  }
-  return [
-    event('tool/call', 6, { turn: 1, callId: 'handoff', name: 'supervisor_handoff', arguments: JSON.stringify(args) }),
-    result(7, 'handoff', { accepted: true, handoff: args, artifacts: [] }), end(8),
-  ]
-}
-const state = (events: DshEvent[], extra: Partial<TaskRuntimeState> = {}): TaskRuntimeState => ({
-  hostInstanceId: 'fake', events, workerState: 'RUNNING', ...extra,
-})
-const managers: GatewayManager[] = []
-afterEach(() => { for (const manager of managers) manager.stopClients() })
+import { managerWith, packet, initial, handoff, progress, event, state, risk, result, end } from './supervision.fixture.js'
 
-function managerWith(api: FakeApi): GatewayManager {
-  const manager = new GatewayManager({ hostUrls: ['http://fixture'], runJournal: false }, {
-    resolveWriterDomain: async () => '/fixture',
-    createConnection: () => new HostConnection(
-      'http://fixture', api.api, request => api.admitTask(request),
-      request => api.tokenBudgetState(request), request => api.recoveryCapsule(request),
-      async () => ({
-        schemaVersion: 1, gateProtocolVersion: 1, pluginName: '@dsh-gate/supervisor-tools',
-        pluginVersion: '0.1.0', buildId: EXPECTED_GATE_BUILD_ID, workerProtocolVersion: 2,
-        capabilities: [
-          'idempotent-admission-v1', 'durable-before-execute-v1', 'recovery-capsule-v1',
-          'run-tree-token-budget-v1', 'crash-durable-token-reservations-v1', 'host-git-baseline-v1',
-          'direct-child-authority-v1', 'strict-handoff-v1', 'blocking-supervisor-review-v1', 'execution-lease-v1', 'bearer-auth-v1',
-        ],
-      }),
-      input => api.executionControl(input),
-    ),
-  })
-  managers.push(manager)
-  return manager
-}
 
 describe('execution authority through real Gateway/HostConnection and Host state machine', () => {
   it('surfaces an omitted checkpoint and reconnects to the same held effect without redispatch', async () => {
@@ -92,6 +28,44 @@ describe('execution authority through real Gateway/HostConnection and Host state
     expect(await pending).toBe(true)
     await expect(replacement.executionControl({ sessionId: packet.sessionId, runId: packet.runId, action: 'grant', expectedGeneration: 0, phase: 'stale' })).rejects.toThrow('stale')
     expect(api.promptCalls).toBe(0)
+  })
+
+  it('preserves a pending proposal through observation and replacement without redispatch', async () => {
+    const api = new FakeApi()
+    api.addRow('s1', { cwd: '/fixture', running: true, events: initial({ executionReviewContract: 'execution-lease-v1', executionBrief: { schemaVersion: 1, source: 'CODEX_COMPILED', integration: ['Preserve compatibility.'], workstreams: [{ id: 'W1', outcome: 'Fixture', delegation: 'root', doneWhen: ['Fixture done.'] }] } }) })
+    const reviewId = await api.executionAuthority.proposal(packet.sessionId, packet.runId)
+    const first = managerWith(api)
+    await first.executionControl({ sessionId: packet.sessionId, runId: packet.runId, action: 'grant', expectedGeneration: 1, judgment: { asOfSeq: 1, decision: 'continue', workstreamId: 'W1', doneWhenIndex: 0, evidence: 'Fresh review of proposal.', nextExpected: 'Finish fixture.' }, phase: 'W1: pending review', paths: ['.'] })
+    const observation = await first.wait({ sessionId: packet.sessionId, runId: packet.runId, timeoutMs: 300000 })
+    expect(observationSchema.parse(observation)).toMatchObject({ status: 'SUPERVISOR_REQUIRED', executionAuthority: { status: 'AWAITING_REVIEW', review: { id: reviewId, status: 'pending' } } })
+    first.stopClients()
+    const recovered = await managerWith(api).recover({ sessionId: packet.sessionId, runId: packet.runId })
+    expect(observationSchema.parse(recovered)).toMatchObject({ status: 'SUPERVISOR_REQUIRED', executionAuthority: { status: 'AWAITING_REVIEW', generation: 2 } })
+    expect(api.promptCalls).toBe(0)
+  })
+
+  it('carries Host issue history and renewal judgment through MCP replacement without redispatch', async () => {
+    const h = await reviewRuntime()
+    try {
+      const api = new FakeApi()
+      api.executionControl = async input => (await h.post(input))!
+      const evidence = { criteria: [{ workstreamId: 'API', doneWhenIndex: 0, status: 'met', evidence: 'Worker says checked.' }], planChanges: [], negativeEvidence: [], evidencePaths: [], omitted: { criteria: 0, planChanges: 0, negativeEvidence: 0, evidencePaths: 0 } }
+      await h.progress({ ...evidence, negativeEvidence: ['Compatibility not checked.'] })
+      await h.progress(evidence)
+      api.addRow('root', { cwd: '/fixture', running: true, events: h.root().events })
+      const first = managerWith(api)
+      const observed = await first.recover(h.address)
+      expect(observationSchema.parse(observed)).toMatchObject({ supervisorProgress: { reviewEvidence: { negativeEvidence: [] } }, executionAuthority: { reviewIssues: { openCount: 1 } } })
+      expect(progressObservation(observed, state(h.root().events), 1).reviewSignals?.reasons).toContain('UNRESOLVED_REVIEW_ISSUES')
+      await first.executionControl({ ...h.address, action: 'grant', expectedGeneration: 0, phase: 'API: investigate discrepancy', paths: [] })
+      const judgment = { asOfSeq: observed.asOfSeq, decision: 'continue' as const, workstreamId: 'API', doneWhenIndex: 0, evidence: 'Unresolved compatibility issue remains visible; bounded investigation addresses it.', nextExpected: 'Report compatibility check evidence.' }
+      await expect(first.executionControl({ ...h.address, action: 'renew', expectedGeneration: 1 })).rejects.toThrow('judgment')
+      await first.executionControl({ ...h.address, action: 'renew', expectedGeneration: 1, judgment })
+      first.stopClients()
+      const replacement = managerWith(api)
+      expect(observationSchema.parse(await replacement.recover(h.address))).toMatchObject({ executionAuthority: { reviewIssues: { openCount: 1 }, lastRenewal: judgment } })
+      expect(api.promptCalls).toBe(0)
+    } finally { await h.close() }
   })
 
   it('native Approve alone cannot mint an execution grant', async () => {

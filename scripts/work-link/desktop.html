@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gate · 任务进度</title>
+<link rel="stylesheet" href="/desktop.css">
+<script src="/desktop.js" defer></script>
+</head>
+<body>
+<header><strong>DSH <span>/</span> GATE</strong><a href="/">协作看板 ↗</a></header>
+<main>
+  <div class="row"><b id="state" role="status">正在核对任务</b><time id="clock"></time></div>
+  <h1 id="title">等待派发回执</h1>
+  <div id="hint" role="alert"></div>
+  <section id="live" hidden aria-live="polite">
+    <b id="owner"></b><span id="fresh"></span>
+    <div id="next"></div><div id="meter"></div>
+  </section>
+  <div id="ids"></div>
+  <div class="row"><button id="follow">跟随新派发</button><button id="pin" disabled>锁定此任务</button><a id="details" hidden>任务详情</a></div>
+  <p id="review"></p>
+  <ol id="events"></ol>
+</main>
+</body></html>

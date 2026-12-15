@@ -8,7 +8,7 @@ const sessionId = 'root'
 const runId = '11111111-1111-4111-8111-111111111111'
 const address = { sessionId, runId }
 const tick = () => new Promise(resolve => setTimeout(resolve, 10))
-const grant = (authority: ExecutionAuthority, expectedGeneration = 0) => authority.control({ ...address, action: 'grant', expectedGeneration, phase: 'CORE: implement doneWhen 0', paths: ['src'], leaseMs: 1000, maxEffects: 2 }, ['src'], true)
+const grant = (authority: ExecutionAuthority, expectedGeneration = 0) => authority.control({ ...address, action: 'grant', expectedGeneration, ...(expectedGeneration > 0 ? { judgment: { asOfSeq: expectedGeneration, decision: 'continue' as const, workstreamId: 'CORE', doneWhenIndex: 0, evidence: 'Fresh fixture observation supports this phase.', nextExpected: 'Finish the bounded phase.' } } : {}), phase: 'CORE: implement doneWhen 0', paths: ['src'], leaseMs: 1000, maxEffects: 2 }, ['src'], true)
 
 describe('Host-owned bounded execution authority', () => {
   it('omitted review waits before effects; explicit grant releases it without another provider', async () => {
@@ -89,12 +89,87 @@ describe('Host-owned bounded execution authority', () => {
     expect(await pending).toBe(false)
   })
 
+  it('stages a proposal grant and holds effects and provider requests until its exact approval', async () => {
+    const a = new ExecutionAuthority(new MemoryExecutionStore())
+    const reviewId = await a.proposal(sessionId, runId)
+    await grant(a, 1)
+    expect((await a.inspect(sessionId, runId)).status).toBe('AWAITING_REVIEW')
+    const token = Symbol(); const abort = new AbortController()
+    let effect = false; let provider = false
+    const waitingEffect = a.enter(sessionId, runId, token, abort.signal, async () => true).then(v => { effect = v })
+    const waitingProvider = a.waitProvider(sessionId, runId, abort.signal).then(() => { provider = true })
+    try {
+      await tick()
+      expect(effect).toBe(false); expect(provider).toBe(false); expect(a.permits(token)).toBe(false)
+      expect(await a.resolveReview(sessionId, runId, reviewId, true)).toBe(true)
+      await Promise.all([waitingEffect, waitingProvider])
+      expect(effect).toBe(true); expect(provider).toBe(true); expect(a.permits(token)).toBe(true)
+    } finally {
+      abort.abort(); a.finish(token)
+      await Promise.allSettled([waitingEffect, waitingProvider])
+    }
+  })
+
+  it('rejects held effects once and cannot let a stale answer alter a newer proposal', async () => {
+    const a = new ExecutionAuthority(new MemoryExecutionStore())
+    const oldReview = await a.proposal(sessionId, runId)
+    await grant(a, 1)
+    const abort = new AbortController()
+    const effect = a.enter(sessionId, runId, Symbol(), abort.signal, async () => true)
+    try {
+      await tick()
+      expect(await a.resolveReview(sessionId, runId, oldReview, false)).toBe(false)
+      expect(await effect).toBe(false)
+      const currentReview = await a.proposal(sessionId, runId)
+      await grant(a, 4)
+      const before = await a.inspect(sessionId, runId)
+      for (const answer of [true, false]) {
+        expect(await a.resolveReview(sessionId, runId, oldReview, answer)).toBe(false)
+        expect(await a.inspect(sessionId, runId)).toEqual(before)
+      }
+      expect(await a.resolveReview(sessionId, runId, currentReview, true)).toBe(true)
+      expect((await a.inspect(sessionId, runId)).status).toBe('GRANTED')
+    } finally { abort.abort(); await Promise.allSettled([effect]) }
+  })
+
+  it.each(['restart', 'abort', 'expiry'] as const)('cannot activate a staged grant after %s', async reason => {
+    let now = 1000
+    const store = new MemoryExecutionStore()
+    const a = new ExecutionAuthority(store, () => now)
+    const reviewId = await a.proposal(sessionId, runId)
+    await grant(a, 1)
+    const controller = new AbortController()
+    if (reason === 'abort') controller.abort()
+    if (reason === 'expiry') now = 2001
+    const resolver = reason === 'restart' ? new ExecutionAuthority(store, () => now) : a
+    expect(await resolver.resolveReview(sessionId, runId, reviewId, true, controller.signal)).toBe(false)
+    expect((await resolver.inspect(sessionId, runId)).status).not.toBe('GRANTED')
+  })
+
   it('keeps independent supervisor declarations durable and separate from worker success', async () => {
     const store = new MemoryExecutionStore(); const a = new ExecutionAuthority(store)
     expect((await a.inspect(sessionId, runId)).independentReview).toBeUndefined()
     await a.control({ ...address, action: 'record_review', expectedGeneration: 0, verdict: 'ACCEPTED', asOfSeq: 99, evidence: 'Inspected actual change; independent focused validation passed.' }, [], true)
     const restarted = new ExecutionAuthority(store)
     expect((await restarted.inspect(sessionId, runId)).independentReview).toMatchObject({ verdict: 'ACCEPTED', asOfSeq: 99, source: 'SUPERVISOR_DECLARATION' })
+  })
+
+  it('requires a fresh bounded renewal judgment and persists it across restart', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'renewal-judgment-'))
+    try {
+      const a = new ExecutionAuthority(new FileExecutionStore(directory)); await grant(a)
+      const command = { ...address, action: 'renew' as const, expectedGeneration: 1 }
+      const judgment = { asOfSeq: 9, decision: 'continue' as const, workstreamId: 'API', doneWhenIndex: 0, evidence: 'Observed parser change consistent with API contract.', nextExpected: 'Finish compatibility case.' }
+      for (const invalid of [undefined, { ...judgment, evidence: ' ' }, { ...judgment, decision: 'inspect' }, { ...judgment, nextExpected: '' }]) {
+        await expect(a.control({ ...command, judgment: invalid as never }, ['src'], true)).rejects.toThrow('judgment')
+      }
+      expect((await a.inspect(sessionId, runId)).generation).toBe(1)
+      const renewed = await a.control({ ...command, judgment }, ['src'], true)
+      expect(renewed.lastRenewal).toMatchObject({ ...judgment, source: 'SUPERVISOR_DECLARATION' })
+      expect(renewed.paths).toEqual(['src'])
+      await expect(a.control({ ...command, expectedGeneration: 2, judgment }, ['src'], true)).rejects.toThrow('fresh')
+      expect((await new ExecutionAuthority(new FileExecutionStore(directory)).inspect(sessionId, runId)).lastRenewal).toEqual(renewed.lastRenewal)
+    } finally { await rm(directory, { recursive: true, force: true }) }
   })
 
   it('does not grant shell or escalation under a narrow path scope; read-only cannot gain writes', async () => {

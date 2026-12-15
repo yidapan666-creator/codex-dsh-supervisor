@@ -25,6 +25,19 @@ export async function expectedBuildIdentity() {
     join(pluginRoot, 'cordis.patch.yml'),
     join(pluginRoot, 'compatibility.mjs'),
     join(pluginRoot, 'compatibility.d.mts'),
+    join(pluginRoot, 'working-memory.mjs'),
+    join(pluginRoot, 'working-memory.d.mts'),
+    join(pluginRoot, 'project-memory.mjs'),
+    join(pluginRoot, 'project-memory.d.mts'),
+    join(pluginRoot, 'PROJECT.md'),
+    join(pluginRoot, 'verification.mjs'),
+    join(pluginRoot, 'verification.d.mts'),
+    join(pluginRoot, 'token-usage.mjs'),
+    join(pluginRoot, 'token-usage.d.mts'),
+    join(pluginRoot, 'terminal-boundary.mjs'),
+    join(pluginRoot, 'terminal-boundary.d.mts'),
+    join(pluginRoot, 'run-control-protocol.mjs'),
+    join(pluginRoot, 'run-control-protocol.d.mts'),
   ].sort((left, right) => left.localeCompare(right))
   const hash = createHash('sha256')
   for (const file of files) {
