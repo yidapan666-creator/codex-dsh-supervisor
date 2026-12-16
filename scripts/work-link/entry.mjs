@@ -19,7 +19,7 @@ observeAdmissions(manager,dir,hostId)
 manager.runs = boundedDiscovery(()=>connect(true),hostId)
 clearTimeout(deadline)
 serveStdio(()=>{
-  const server=createServer(manager)
+  const server=createServer(manager,{requirePlanReview:true})
   budget?.registerBudget(server,manager,dir,hostId)
   return server
 },{onerror:()=>console.error('Work MCP transport error')})

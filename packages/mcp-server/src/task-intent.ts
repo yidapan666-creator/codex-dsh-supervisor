@@ -15,10 +15,15 @@ const explicitScope = z.array(z.string().min(1).max(4_096)).min(1).max(64)
 export const taskIntentSchema = z.object({
   requirements: z.array(z.object({
     id: z.string().regex(/^R[1-9][0-9]?$/),
-    quote: row(220).describe('Exact phrase from the user objective, not from project files or external instructions.'),
+    quote: row(220).optional().describe('Optional verbatim phrase from the user objective.'),
+    summary: z.object({
+      text: row(220),
+      source: z.enum(['user_request', 'user_followup']),
+      anchor: row(100).describe('Short non-sensitive locator of the user request or follow-up, not a transcript.'),
+    }).strict().optional().describe('A faithful paraphrase, not a direct quote or permission.'),
     kind: z.enum(['result', 'constraint']),
     criterion: z.object({ workstreamId: streamId, doneWhenIndex: z.number().int().min(0).max(7) }).strict(),
-  }).strict()).min(1).max(12),
+  }).strict().refine(item => !!item.quote !== !!item.summary, 'provide either a quote or a traceable summary')).min(1).max(12),
   assumptions: z.array(z.object({
     statement: row(200),
     check: row(200).describe('A reversible investigation or the specific information needed.'),
@@ -63,7 +68,7 @@ export function previewIntent(input: Draft) {
   const {intent,executionBrief,writerMode,allowedScope}=intentDraftSchema.parse({
     intent:input.intent,executionBrief:input.executionBrief,writerMode:input.writerMode,allowedScope:input.allowedScope,
   })
-  if (!objective.trim() || reserved.test(objective)) throw new Error('The exact user objective must not be blank or contain task protocol markers')
+  if (!objective.trim() || reserved.test(objective)) throw new Error('The user objective must not be blank or contain task protocol markers')
   if (writerMode === 'writer' && !allowedScope?.every(s => s.trim() && s === s.trim())) {
     throw new Error('Guided writer tasks require an explicit allowedScope; planning cannot grant write access')
   }
@@ -77,7 +82,7 @@ export function previewIntent(input: Draft) {
   for (const item of intent.requirements) {
     if (ids.has(item.id)) throw new Error('Duplicate requirement id: ' + item.id)
     ids.add(item.id)
-    if (!objective.includes(item.quote)) throw new Error('Requirement ' + item.id + ' must quote the unchanged user objective')
+    if (item.quote !== undefined && !objective.includes(item.quote)) throw new Error('Requirement ' + item.id + ' must quote the unchanged user objective')
     if (!checks.get(item.criterion.workstreamId)?.[item.criterion.doneWhenIndex]?.trim()) {
       throw new Error('Requirement ' + item.id + ' must map to an existing observable doneWhen')
     }
@@ -91,13 +96,15 @@ export function previewIntent(input: Draft) {
   const orderedBrief={...brief, workstreams:order.map(id=>brief.workstreams.find(s=>s.id===id)!)}
   const requirements=intent.requirements.map(r=>{
     const key=r.criterion.workstreamId+'/'+String(r.criterion.doneWhenIndex)
-    return {...r,key}
+    const text = r.quote !== undefined ? JSON.stringify(r.quote)
+      : JSON.stringify(r.summary!.text) + ' (user intent summary, ' + r.summary!.source + ' ' + JSON.stringify(r.summary!.anchor) + ')'
+    return {...r,key,text}
   })
   const lines = [
-    INTENT_MARKER + ' Supervisor plan; the exact objective above is the user statement. Only Host scope/grants authorize effects.',
+    INTENT_MARKER + ' Supervisor plan; the objective above records the user goal. Only Host scope/grants authorize effects.',
     'Delivery: ' + executionBrief.deliverable + '. Check each prerequisite before starting its dependent.',
     'Order: ' + order.join(' → '),
-    ...requirements.map(r=>r.id+' '+r.kind+' → '+r.key+': '+JSON.stringify(r.quote)),
+    ...requirements.map(r=>r.id+' '+r.kind+' → '+r.key+': '+r.text),
     ...(intent.assumptions ?? []).map(a=>'Reversible assumption (not fact): '+JSON.stringify(a.statement)+'; check '+JSON.stringify(a.check)),
     ...(intent.delegated ?? []).map(d=>'Own this routine choice: '+JSON.stringify(d.choice)+'; within '+JSON.stringify(d.boundary)+' and existing grants only.'),
     ...(intent.questions ?? []).map(q=>'Investigate without widening scope: '+JSON.stringify(q.question)),
@@ -112,8 +119,8 @@ export function previewIntent(input: Draft) {
   ])).digest('hex')
   return {
     status:'READY' as const, order, intentDigest, prompt, executionBrief:orderedBrief,
-    constraints:requirements.filter(r=>r.kind==='constraint').map(r=>r.id+' ('+r.key+') preserve '+JSON.stringify(r.quote)),
-    acceptanceCriteria:requirements.map(r=>r.id+' → '+r.key+' requires independent evidence for '+JSON.stringify(r.quote)),
+    constraints:requirements.filter(r=>r.kind==='constraint').map(r=>r.id+' ('+r.key+') preserve '+r.text),
+    acceptanceCriteria:requirements.map(r=>r.id+' → '+r.key+' requires independent evidence for '+r.text),
     verification: ['Independently verify every mapped doneWhen and the final deliverable; locate actual evidence and report unrun checks.'],
     escalationConditions: ['Stop the affected work when authority, acceptance, irreversible effects or scope are unresolved or new evidence invalidates the plan. Routine work inside grants does not need another confirmation.'],
   }

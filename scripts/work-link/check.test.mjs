@@ -170,7 +170,7 @@ test('one admission, two intermediate milestones, disconnect, Host swap and fina
   assert.equal(calls,1)
 })
 
-test('isolated MCP entry routes one receipt and refuses a foreign Host home',async t=>{
+test('isolated Work MCP entry preserves receipts, rejects foreign Hosts and blocks unpreviewed tasks',{timeout:5000},async t=>{
   const {cp,mkdir}=await import('node:fs/promises')
   const {execFile}=await import('node:child_process')
   const {promisify}=await import('node:util')
@@ -204,6 +204,56 @@ test('isolated MCP entry routes one receipt and refuses a foreign Host home',asy
   await home('work-home')
   assert.deepEqual(JSON.parse((await launch()).stdout),receipt)
   assert.deepEqual(await readPin(state),pin)
+
+  // Keep the isolated Host fixture, but use the real SDK and built handlers through
+  // the actual Work launcher to check that it wires the plan guard before admission.
+  await rm(join(state,'desktop-receipt.json'))
+  const stdioUrl=new URL('../../packages/mcp-server/work-stdio.mjs',import.meta.url).href
+  await writeFile(join(pkg,'work-stdio.mjs'),`export { serveStdio, createServer } from ${JSON.stringify(stdioUrl)}`)
+  const {spawn}=await import('node:child_process')
+  const {createInterface}=await import('node:readline')
+  const child=spawn(process.execPath,['scripts/work-link/entry.mjs'],{
+    cwd:repo,env:{DSH_HOST_LAUNCH:'stale'},stdio:['pipe','pipe','pipe'],
+  })
+  t.after(()=>child.kill())
+  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
+  let serial=0
+  const rpc=async(method,params)=>{
+    const id=++serial
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0',method,id,params})+'\n')
+    for(;;){
+      const line=await lines.next()
+      assert.equal(line.done,false,'MCP subprocess exited early')
+      const reply=JSON.parse(line.value)
+      if(reply.id===id){
+        assert.equal(reply.error,undefined)
+        return reply.result
+      }
+    }
+  }
+  try{
+    await rpc('initialize',{protocolVersion:'2025-06-18',clientInfo:{name:'Work plan smoke',version:'1'},capabilities:{}})
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
+    const listing=await rpc('tools/list',{})
+    assert(listing.tools.find(x=>x.name==='dsh_plan_review')?.annotations.readOnlyHint)
+    const task={
+      sessionId,requestId:'1f0e1b0c-1acc-4fed-9fe9-63019c5060e8',
+      projectDigest:'a'.repeat(64), objective:'Read the exact fixture',
+      writerMode:'read_only',supervisionMode:'delegated',tokenBudget:{maxTokens:12000},authority:{maxDirectChildren:0},
+    }
+    const tool=(name,args)=>rpc('tools/call',{name,arguments:args})
+    const noPlan=await tool('dsh_task',task)
+    assert.equal(noPlan.isError,true)
+    assert.match(noPlan.structuredContent.failure.message,/preview is missing/)
+    const view=(await tool('dsh_plan_review',{task})).structuredContent
+    assert.equal(view.status,'READY')
+    assert.equal(view.modelCallsUsed,0)
+    assert.equal(view.reviewAuthority,'conversation_only')
+    assert.equal(view.review.workerPrompt,task.objective)
+    assert.equal((await tool('dsh_task',{...task,reviewDigest:view.reviewDigest,approved:true})).isError,true)
+    assert.equal((await tool('dsh_task',{...task,reviewDigest:view.reviewDigest,tokenBudget:{maxTokens:14000}})).isError,true)
+    assert.equal(await readPin(state),null)
+  }finally{child.stdin.end();child.kill()}
 })
 
 test('bounded discovery frees a stalled read without closing the control connection',async ()=>{
