@@ -8,6 +8,7 @@ import { type ExecutionControlInput, type ExecutionState } from './execution-con
 import { projectPlanCheck, routePlanCheck } from './plan-check.js'
 import { buildReviewContext, reviewContextInputSchema, type ReviewContextInput, type ReviewContext } from './review-context.js'
 import { createHash, randomUUID } from 'node:crypto'
+import { admittedIntentBlock, compileGuidedTask, mergeIntentContext, type TaskIntent } from './task-intent.js'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -663,6 +664,8 @@ export class GatewayManager {
     projectDigest?: string | undefined
     requestId?: string | undefined
     rationale?: string | undefined
+    intent?: TaskIntent | undefined
+    intentDigest?: string | undefined
     objective: string
     writerMode?: 'writer' | 'read_only' | undefined
     reviewWatchPaths?: string[] | undefined
@@ -688,6 +691,7 @@ export class GatewayManager {
     tokenBudget?: { maxTokens: number } | undefined
   }): Promise<Record<string, unknown>> {
     const sessionId = sessionIdOf(input)
+    const guided=compileGuidedTask(input)
     const connection = await this.locate(sessionId)
     const snapshot = await connection.refreshSession(sessionId)
     if (snapshot.cwd === undefined) throw new Error('task session has no authoritative cwd')
@@ -703,8 +707,39 @@ export class GatewayManager {
       }
       writerMode = parentEntry.packet.writerMode
     }
-    const structured = input.executionBrief?.deliverable !== undefined || input.executionBrief?.workstreams.some(s => s.units)
-    if (structured && !input.parentRunId) {
+    const parentPacket = parentEntry?.packet.schemaVersion === 2 ? parentEntry.packet : undefined
+    const continuedPlan = admittedIntentBlock(parentPacket?.context)
+    const inheritedIntent = continuedPlan ? parentPacket : undefined
+    if (inheritedIntent) {
+      if (input.objective !== inheritedIntent.objective) {
+        throw new Error('Continuation must preserve the admitted guided objective; ask before starting different work')
+      }
+      const preserve = (value: unknown, original: unknown, label: string) => {
+        if (value !== undefined && JSON.stringify(value) !== JSON.stringify(original)) {
+          throw new Error('Guided continuation must preserve ' + label)
+        }
+      }
+      preserve(input.allowedScope, inheritedIntent.allowedScope, 'writer scope')
+      preserve(input.constraints, inheritedIntent.constraints, 'constraints')
+      preserve(input.acceptanceCriteria, inheritedIntent.acceptanceCriteria, 'acceptance criteria')
+      preserve(input.verification, inheritedIntent.verification, 'verification')
+      preserve(input.escalationConditions, inheritedIntent.escalationConditions, 'escalation conditions')
+      const authority = { ...inheritedIntent.authority, ...input.authority }
+      preserve(authority.maxDirectChildren, inheritedIntent.authority?.maxDirectChildren, 'child cap')
+      preserve(authority.preAuthorizedActions, inheritedIntent.authority?.preAuthorizedActions, 'pre-authorized actions')
+      preserve(authority.preAuthorizedDecisionCategories, inheritedIntent.authority?.preAuthorizedDecisionCategories, 'pre-authorized decisions')
+      if (input.tokenBudget && (inheritedIntent.budget === undefined || input.tokenBudget.maxTokens > inheritedIntent.budget.maxTokens)) {
+        throw new Error('Guided continuation cannot add or increase its parent budget')
+      }
+    }
+    // Keep the fresh Work wrapper receipt last, and never inherit old Work receipts.
+    const intentBlock = guided?.prompt ?? continuedPlan
+    if (!intentBlock && admittedIntentBlock(input.context)) {
+      throw new Error('Use the checked intent input, not a compiled intent block inside caller context')
+    }
+    const context = intentBlock ? mergeIntentContext(intentBlock, input.context) : input.context
+    const structured = !!guided || input.executionBrief?.deliverable !== undefined || input.executionBrief?.workstreams.some(s => s.units)
+    if (structured && !guided && !input.parentRunId) {
       const absent = (v: string[] | undefined) => !v?.length || v.some(t => !t.trim())
       if (!input.projectDigest || !input.rationale?.trim() || !input.objective.trim()
         || absent(input.constraints) || absent(input.acceptanceCriteria) || absent(input.verification)
@@ -755,18 +790,26 @@ export class GatewayManager {
     if (recoveryCapsule !== undefined && recoveryCapsule.parentRunId !== input.parentRunId) {
       throw new Error(`recoveryCapsule parentRunId ${recoveryCapsule.parentRunId} does not match continuation parentRunId ${String(input.parentRunId)}`)
     }
-    const defaultLimit = replay ? replay.budget?.maxTokens : saved?.maxTokens ?? this.config.defaultTaskTokenBudget
+    const defaultLimit = replay ? replay.budget?.maxTokens : inheritedIntent ? inheritedIntent.budget?.maxTokens
+      : saved?.maxTokens ?? this.config.defaultTaskTokenBudget
     const budget = input.tokenBudget ?? (defaultLimit === undefined ? undefined : {maxTokens:defaultLimit})
+    const defaultChecks=guided ? normalizeTaskInstructions({writerMode}) : undefined
+    const combine=(current: string[] | undefined, baseline: string[] | undefined, compiled: string[] | undefined) => {
+      if (!baseline && !compiled) return current
+      const all=[...new Set([...(baseline??[]),...(current??[]),...(compiled??[])])]
+      if (all.length>64) throw new Error('Task plan exceeds instruction limits; shorten the draft without dropping requirements')
+      return all
+    }
     const instructions = normalizeTaskInstructions({
       writerMode,
-      allowedScope: input.allowedScope,
-      constraints: input.constraints,
-      acceptanceCriteria: input.acceptanceCriteria,
-      verification: input.verification,
-      escalationConditions: input.escalationConditions,
-      authority: childLimit === undefined ? input.authority : {...input.authority,maxDirectChildren:childLimit},
+      allowedScope: inheritedIntent?.allowedScope ?? input.allowedScope,
+      constraints: combine(input.constraints,defaultChecks?.constraints??inheritedIntent?.constraints,guided?.constraints),
+      acceptanceCriteria: combine(input.acceptanceCriteria,inheritedIntent?.acceptanceCriteria,guided?.acceptanceCriteria),
+      verification: combine(input.verification,inheritedIntent?.verification,guided?.verification),
+      escalationConditions: combine(input.escalationConditions,defaultChecks?.escalationConditions??inheritedIntent?.escalationConditions,guided?.escalationConditions),
+      authority: inheritedIntent?.authority ?? (childLimit === undefined ? input.authority : {...input.authority,maxDirectChildren:childLimit}),
     })
-    const proposedExecutionBrief = normalizeExecutionBrief(input.objective, input.executionBrief)
+    const proposedExecutionBrief = guided?.executionBrief ?? normalizeExecutionBrief(input.objective, input.executionBrief)
     let reviewWatchPaths = input.reviewWatchPaths === undefined ? undefined : reviewWatchPathsSchema.parse(input.reviewWatchPaths)
     let executionBrief: ExecutionBrief = proposedExecutionBrief
     if (input.parentRunId !== undefined) {
@@ -812,7 +855,7 @@ export class GatewayManager {
       model: input.model,
       reasoningEffort: input.reasoningEffort,
       reasoning: input.reasoning,
-      context: input.context,
+      context,
       // Preserve the pre-executionBrief digest for omitted/atomic calls so an
       // ambiguous admission made before this upgrade remains reconcilable.
       executionBrief: input.executionBrief === undefined ? undefined : executionBrief,
@@ -912,7 +955,7 @@ export class GatewayManager {
       ...input.parentRunId === undefined ? {} : { parentRunId: input.parentRunId },
       ...recoveryCapsule === undefined ? {} : { recoveryCapsule },
       ...input.baseline === undefined ? {} : { baseline: input.baseline },
-      ...input.context === undefined ? {} : { context: input.context },
+      ...context === undefined ? {} : { context },
       ...instructions.allowedScope === undefined ? {} : { allowedScope: instructions.allowedScope },
       constraints: instructions.constraints,
       acceptanceCriteria: instructions.acceptanceCriteria,

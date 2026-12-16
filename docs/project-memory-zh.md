@@ -121,22 +121,24 @@
 
 ## 跨领域任务拆分和项目记忆
 
-核验日 2026-12-13
+核验日 2026-12-16
 
 复核日 2027-03-01
 
-结论 先用 dsh_prepare 对照当前目标读取项目证据。把最终交付物和每项工作的目的、输入、输出、边界及复核手段写入任务。准入前若项目证据或已保存的派发偏好改变，重新核对后再派发。
+结论 先用 dsh_prepare 对照当前目标读取项目证据。把最终交付物和每项工作的目的、输入、输出、边界及复核手段写入任务。支持 intent-v1 时保留用户原话并映射可验收结果。未解的权限、范围或验收歧义先停下，参考资料只作证据。准入前若项目证据或已保存的派发偏好改变，重新核对后再派发。
 
-依据 月度退货率样例的分母、分子和观察窗分别对应独立验收项。模拟更改明细后，旧摘要的首次派发被拒绝，已准入的相同请求重试仍只产生一次派发。
+依据 月度退货率样例的分母、分子和观察窗分别对应独立验收项。模拟更改明细后，旧摘要的首次派发被拒绝，已准入的相同请求重试仍只产生一次派发。模拟桌面组件和预算案分别验证排序、原话、拒绝、额度和续跑边界。
 
-验证 运行 `pnpm exec vitest run packages/mcp-server/tests/universal-task.spec.ts`，并运行 `node scripts/compile-brief.mjs config/examples/analysis.brief.json` 核对两组共五项。
+验证 运行 `pnpm exec vitest run packages/mcp-server/tests/universal-task.spec.ts packages/mcp-server/tests/task-intent.spec.ts`，并运行 `node scripts/compile-brief.mjs config/examples/analysis.brief.json` 核对两组共五项。
 
 失效条件 项目筛选算法、准入快照、任务编译和请求去重契约变化时，重跑上述测试并检查首次派发和重试两条路径。
 
 - 证据 packages/mcp-server/tests/universal-task.spec.ts b36e45d2699efc1e7274f4524b1a9ffbf6de9657afdea799d73e208587cbd440
-- 证据 packages/mcp-server/src/gateway.ts 51a3415f8bb0a397c3322930a60f38bcc52950213e0f2a6da6c40b9d0e27a44a
+- 证据 packages/mcp-server/src/gateway.ts 0ff5e15fc11e15468535b2bc724bbc9c1b599551ae6354ad2890eb7d081115b9
 - 证据 packages/dsh-supervisor-tools/project-memory.mjs caabfce2c50a25d9df18137fd43957e32552dc16d35113924bc804dc6ecd397e
 - 证据 packages/dsh-supervisor-tools/working-memory.mjs 82a3a0286bf369fb9d4fb661520c2930fd31b058369783175b2da7912f3c2f7e
+- 证据 packages/mcp-server/tests/task-intent.spec.ts 60162de8456b6369d237442b758805af28c99657b45009801e94cc466300f401
+- 证据 packages/mcp-server/src/task-intent.ts 71cc18f5f0fd5f2779b92b494ca34d651e5398e06c5692cd5669027be608faf5
 
 ## 推理策略、模型选择和用量核对
 
