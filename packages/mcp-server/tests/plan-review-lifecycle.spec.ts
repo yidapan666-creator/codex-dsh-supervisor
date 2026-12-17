@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { cliAdmissionProfile, toolFailureEnvelope } from '../src/server.js'
+import { describe, expect, it, vi } from 'vitest'
+import { cliAdmissionProfile, createServer, toolFailureEnvelope } from '../src/server.js'
 import { createPlanReview } from '../src/plan-review.js'
 
 const task = {
@@ -61,6 +61,21 @@ describe('plan lifecycle', () => {
     expect(updated.review).toMatchObject({changedSections:['deliverable','acceptance'],executionChanged:true,replacesVersion:first.reviewDigest})
     expect(JSON.stringify(updated.review)).not.toContain('Initial fixture report')
     expect(() => plan.check(next,first.reviewDigest)).toThrow(expect.objectContaining({code:'PLAN_REVIEW_CHANGED'}))
+  })
+
+  it('forwards only the version verified by the server to internal Work metadata', async () => {
+    const dispatch=vi.fn(async () => ({ ok:true }))
+    const server=createServer({task:dispatch} as never,{profile:'supervised'})
+    type Reply={ isError?:boolean, structuredContent?:Record<string,unknown> }
+    type Handler={ handler:(input:object,extra:object)=>Promise<Reply> }
+    const tools=(server as unknown as {_registeredTools:Record<string,Handler>})._registeredTools
+    const draft=await tools.dsh_plan_review!.handler({task},{})
+    const shown=draft.structuredContent?.reviewDigest
+    expect(typeof shown).toBe('string')
+    expect((await tools.dsh_task!.handler({...task,reviewDigest:'0'.repeat(64)},{})).isError).toBe(true)
+    expect(dispatch).not.toHaveBeenCalled()
+    expect((await tools.dsh_task!.handler({...task,reviewDigest:shown},{})).isError).toBeUndefined()
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({...task,workPlanBudgetReviewed:true,workPlanReviewDigest:shown})
   })
 
   it('keeps an approved budget floor failure machine-readable without copying arbitrary error facts', () => {

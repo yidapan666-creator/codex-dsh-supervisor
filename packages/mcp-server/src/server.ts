@@ -199,8 +199,10 @@ export function createServer(
       throw new Error('Recovery uses the exact prior contract, not a new plan review')
     }
     if (!input.parentRunId && (strictReview || reviewDigest !== undefined || reviewedExtensions !== undefined)) {
-      plan.check(input,reviewDigest,reviewedExtensions)
-      if (strictReview) return manager.task({ ...input, workPlanBudgetReviewed: true })
+      const verifiedPlanVersion = plan.check(input,reviewDigest,reviewedExtensions)
+      // Internal Work metadata for the existing journal. It proves only the
+      // checked version, not the identity or decision of the current user.
+      if (strictReview) return manager.task({ ...input, workPlanBudgetReviewed: true, workPlanReviewDigest: verifiedPlanVersion })
     }
     return manager.task(input)
   }))

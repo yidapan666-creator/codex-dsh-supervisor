@@ -134,7 +134,7 @@
 失效条件 项目筛选算法、准入快照、任务编译和请求去重契约变化时，重跑上述测试并检查首次派发和重试两条路径。
 
 - 证据 packages/mcp-server/tests/universal-task.spec.ts b36e45d2699efc1e7274f4524b1a9ffbf6de9657afdea799d73e208587cbd440
-- 证据 packages/mcp-server/src/gateway.ts ac2c71d1d4a5054ddce7c821f40cf31da8acd739ddc3730a3579713583884542
+- 证据 packages/mcp-server/src/gateway.ts 0a41d8d40b3890c7a58b99dd2f7c2bf7b0b78102cdc4fdfab20e07bfe70c8d32
 - 证据 packages/dsh-supervisor-tools/project-memory.mjs caabfce2c50a25d9df18137fd43957e32552dc16d35113924bc804dc6ecd397e
 - 证据 packages/dsh-supervisor-tools/working-memory.mjs 82a3a0286bf369fb9d4fb661520c2930fd31b058369783175b2da7912f3c2f7e
 - 证据 packages/mcp-server/tests/task-intent.spec.ts 60162de8456b6369d237442b758805af28c99657b45009801e94cc466300f401
@@ -180,7 +180,7 @@
 - 证据 scripts/chat-preferences.mjs 0a5fb235c931ecf137bbd116a85d02fc9775ea189aa1eecb23d15fd33e730fe8
 - 证据 scripts/board/server.mjs 0ab8f478647f6c8daa4b203678fa16ec065ffd5c2f2dd5534fb68e6744f9fee8
 - 证据 scripts/board/reasoning.js 69ea34cdd6322bd5c492a1e24d66d98cb5f9d02b786571c0277002b680739311
-- 证据 scripts/tests/supervision-board.spec.ts 9b62bdd301cb86dacc846b16df7d5edbbef98da1c5f6ff1014d406ac1ae48c6a
+- 证据 scripts/tests/supervision-board.spec.ts 2e9aceac6f4501b6533a7915a3fe629a3b7b340874e36095b2cd7323bb41f7b2
 
 ## Work 断线与过期审批如何接手
 
@@ -218,9 +218,9 @@
 失效条件 等待状态语义、看板刷新缓存、模型接口或客户端连接方式变化后重新运行隔离测试。
 
 - 证据 scripts/probe-work-live.mjs 6c4eaef8edab12460d8c92683757252f226002ce8de6ce3fc53fbe3ed1c998a2
-- 证据 scripts/board/board.js 4174e1d83f30482690ceb77d38f5898e387d54ec269c0d2109c87239e1ebe618
-- 证据 scripts/board/project.mjs 1a759e96db91da5f9fbb50bea6033e020480239dc2a8d8748e16b653d6c9e9bc
-- 证据 scripts/tests/supervision-board.spec.ts 9b62bdd301cb86dacc846b16df7d5edbbef98da1c5f6ff1014d406ac1ae48c6a
+- 证据 scripts/board/board.js d22ef702ae7d3f6d5123f684b28ab90fa3f157db4e62b4ce112c16c3669a4cb0
+- 证据 scripts/board/project.mjs d5524e55412e338ef61c4ad71c6d4a8d82d5a9a1bcd346e5649e45506df9e75a
+- 证据 scripts/tests/supervision-board.spec.ts 2e9aceac6f4501b6533a7915a3fe629a3b7b340874e36095b2cd7323bb41f7b2
 - 证据 scripts/tests/work-reconnect.spec.ts 17dce8159630b4bc9c4b837fb6c28a0c99f8b3754503872641a1ad98c9662a69
 - 证据 scripts/board/server.mjs 0ab8f478647f6c8daa4b203678fa16ec065ffd5c2f2dd5534fb68e6744f9fee8
 
@@ -238,8 +238,8 @@
 
 失效条件 准入回执、Host 身份、看板投影或 MCP 配置格式变化时重测。
 
-- 证据 scripts/work-link/entry.mjs 230ffbe61edfae48bcf5452bb4b01b323285774253d0e088ae68f3d1f5c901d2
-- 证据 scripts/work-link/link.mjs 1128093738ecf2e14a3561e75f83722dfdf598ef18c733b8b2c56f353796f334
+- 证据 scripts/work-link/entry.mjs fc0a22e636f3c8581b632b178269a66f4832a94ea0b4e2765c585df708973513
+- 证据 scripts/work-link/link.mjs 8354e3007dd8ac0928376e0615c1994eee87b5e9db98498b8c80c39200a9944a
 - 证据 scripts/work-link/runtime.mjs 1407944fcc114eef53dded2f1e20b5bee6101c952c3a5a335c239f4ce3e3391c
 - 证据 scripts/work-link/board.mjs f5475f5470dd0f0c81f6ba7cbf2687e5661b863bc65e9a3c5213eb4b45137a65
 - 证据 scripts/work-link/config.mjs 956fdacb98f6e78f160ea851b1720c6905ee89adf1b25e245514c9e3c8e59f98

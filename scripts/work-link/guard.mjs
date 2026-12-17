@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { digest } from './link.mjs'
 import { keyOf, selectTier, today, totals, identify, reconcile, readLedger, transact } from './budget.mjs'
 import { publish } from './budget-report.mjs'
+import { recordCloseoutStage } from './closure.mjs'
 
 const prefs=dir=>readPreferences(join(dir,'chat-preferences.json')).saved
 function identified(manager,hostId) {
@@ -84,6 +85,10 @@ export function watch(dir,id) {
 
 export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequestId=false}={}) {
   const admit=gateAdmissions(manager.connection(),dir)
+  const stage=async fields=>{
+    try{await recordCloseoutStage(dir,{hostId,...fields})}
+    catch{console.error('Closeout stage unavailable; keep all original files.')}
+  }
   const task=manager.task.bind(manager),prepare=manager.prepare.bind(manager)
   manager.prepare=async input=>{
     const saved=prefs(dir)
@@ -111,7 +116,7 @@ export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequest
     return {...result,workBudget}
   }
   manager.task=async input=>{
-    const {workPlanBudgetReviewed,...workerInput}=input
+    const {workPlanBudgetReviewed,workPlanReviewDigest,...workerInput}=input
     if((requireCallerRequestId||workPlanBudgetReviewed===true)&&
        (typeof input.requestId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId)))
       throw Error('WORK_REQUEST_ID_REQUIRED: provide the original caller requestId (UUID) before preparing or dispatching Work')
@@ -140,7 +145,7 @@ export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequest
         const dispatch=r.autoEconomy&&(input.supervisionMode==='delegated'||
           (!input.supervisionMode&&input.writerMode==='read_only'&&!input.executionBrief))
           ? {...input,reasoning:undefined,reasoningEffort:'low'}:routed
-        const {workPlanBudgetReviewed:_,...dispatchInput}=dispatch
+        const {workPlanBudgetReviewed:_,workPlanReviewDigest:__,...dispatchInput}=dispatch
         return task({...dispatchInput,requestId,tokenBudget:{maxTokens:r.limit},
           authority:{...input.authority,maxDirectChildren:r.children}})
       })
@@ -159,6 +164,8 @@ export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequest
         row.run=receipt.runId
         if(!row.closed)row.status='RUNNING'
       })
+      await stage({sessionId,runId:receipt.runId,phase:'admission',decision:'ADMITTED',
+        asOfSeq:receipt.admissionBoundarySeq,planDigest:workPlanReviewDigest})
       launch(dir,id)
       await publish(dir)
     }catch{console.error('Work budget reservation retained. Reconcile the original receipt.')}
@@ -170,6 +177,10 @@ export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequest
     try{
       if(o.hostInstanceId===hostId&&o.sessionId===(input.sessionId??input.taskId)&&o.runId===input.runId&&!o.failure?.stale){
         const quality=o.status==='COMPLETED'?await checkDelivery(o,(await manager.connection().refreshSession(o.sessionId)).cwd):undefined
+        if(o.status==='COMPLETED'||o.status==='FAILED'||o.status==='BLOCKED'||o.status==='ESCALATION_REQUIRED'||o.status==='WAITING'){
+          await stage({sessionId:o.sessionId,runId:o.runId,phase:o.status==='COMPLETED'?'verification':'execution',
+            decision:o.status,asOfSeq:o.asOfSeq})
+        }
         const id=transact(dir,rows=>{
           const r=rows.find(x=>x.run===o.runId&&x.sid===o.sessionId)
           if(!r)return
@@ -189,7 +200,20 @@ export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequest
   if(manager.executionControl){
     const control=manager.executionControl.bind(manager)
     manager.executionControl=async command=>{
-      if(command.action!=='record_review')return control(command)
+      if(command.action!=='record_review'){
+        const outcome=await control(command)
+        const decision=command.action==='grant'
+          ? (outcome.status==='AWAITING_REVIEW'?'AWAITING_REVIEW':outcome.status==='GRANTED'?'GRANTED':undefined)
+          : command.action==='renew'&&outcome.status==='GRANTED'?'RENEWED'
+          : (command.action==='pause'||command.action==='revise')&&outcome.status==='PAUSED'
+            ? (command.action==='pause'?'PAUSED':'REVISED'):undefined
+        if(decision && outcome.sessionId===command.sessionId && outcome.runId===command.runId &&
+           manager.connection().currentDescription()?.hostInstanceId===hostId){
+          await stage({sessionId:command.sessionId,runId:command.runId,phase:'execution',
+            decision,generation:outcome.generation,asOfSeq:outcome.lastRenewal?.asOfSeq})
+        }
+        return outcome
+      }
       const {sessionId,runId}=command
       const o=await manager.recover({sessionId,runId})
       const snap=await manager.connection().refreshSession(sessionId)
@@ -199,6 +223,14 @@ export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequest
       const quality=await checkDelivery(o,snap.cwd)
       if(command.verdict==='ACCEPTED'&&quality.blocked)throw Error('Review blocked by stale artifacts, incomplete evidence or failed checks')
       const outcome=await control(command)
+      const review=outcome.independentReview
+      if(outcome.sessionId===sessionId && outcome.runId===runId &&
+         manager.connection().currentDescription()?.hostInstanceId===hostId &&
+         review?.asOfSeq===command.asOfSeq && review.verdict===command.verdict &&
+         (review.verdict==='REJECTED'||!quality.blocked)){
+        await stage({sessionId,runId,phase:'acceptance',decision:review.verdict,
+          asOfSeq:review.asOfSeq,generation:outcome.generation,deliveryKey:digest(hostId+':'+runId).slice(0,20)})
+      }
       try{
         transact(dir,rows=>{
           const row=rows.find(r=>r.sid===sessionId&&r.run===runId)

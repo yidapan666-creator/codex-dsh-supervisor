@@ -51,6 +51,9 @@ test('the real Work stdio entry exposes an offline profile and forbids dispatch'
   const call=(name,args={})=>rpc('tools/call',{name,arguments:args})
   await rpc('initialize',{protocolVersion:'2025-06-18',clientInfo:{name:'Offline Work fixture',version:'1'},capabilities:{}})
   child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
+  const catalogue=await rpc('tools/list',{})
+  assert.equal(catalogue.tools.some(tool=>tool.name==='dsh_closeout'),false,
+    'offline project cannot create closeout or budget records')
   const before=(await call('dsh_trial_status')).structuredContent
   assert.equal(before.mode,'offline-preview')
   assert.equal(before.admissionProfile,'preview-only')

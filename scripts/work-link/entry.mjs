@@ -2,6 +2,7 @@
 import { connect, dir } from './runtime.mjs'
 import { observeAdmissions, boundedDiscovery } from './link.mjs'
 import { startOfflineReviewTrial } from './offline-review.mjs'
+import { registerCloseout } from './closure.mjs'
 
 const profile=process.env.DSH_GATE_WORK_PROFILE??'supervised'
 if(!['supervised','offline-preview'].includes(profile)) throw Error('Unknown DSH Gate Work profile')
@@ -28,6 +29,7 @@ if(profile==='offline-preview'){
   serveStdio(()=>{
     const server=createServer(manager,{requirePlanReview:true,profile:'supervised'})
     budget?.registerBudget(server,manager,dir,hostId)
+    if(budget)registerCloseout(server,dir,hostId)
     return server
   },{onerror:()=>console.error('Work MCP transport error')})
 }

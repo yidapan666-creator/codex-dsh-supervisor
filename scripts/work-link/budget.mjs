@@ -26,17 +26,23 @@ export function verified(b) {
 
 // Transactions only span local synchronous operations. Never hold a lock across Host I/O.
 export const readLedger=dir=>transact(dir)
-export function transact(dir,fn) {
+export function withWorkDatabase(dir,write,consumer) {
   const path=join(realpathSync(dir),'work-budget.sqlite')
-  if(fn){
+  if(write){
     try{closeSync(openSync(path,'wx',0o600))}catch(e){if(e.code!=='EEXIST')throw e}
   }
   const st=lstatSync(path,{throwIfNoEntry:false})
-  if(!st&&!fn)return []
-  if(!st.isFile()||st.nlink!==1||(st.mode&0o077))throw Error('Unsafe Work budget file')
-  const db=new DatabaseSync(path,{readOnly:!fn})
+  if(!st&&!write)return consumer(null)
+  if(!st?.isFile()||st.nlink!==1||(typeof process.getuid==='function'&&st.uid!==process.getuid())||(st.mode&0o077))throw Error('Unsafe Work budget file')
+  const db=new DatabaseSync(path,{readOnly:!write})
   try {
     db.exec('PRAGMA busy_timeout=4000')
+    return consumer(db)
+  } finally { db.close() }
+}
+export function transact(dir,fn) {
+  return withWorkDatabase(dir,typeof fn==='function',db=>{
+    if(!db)return []
     // A reader may see the new file before its first writer creates the table.
     if(!fn){
       if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get())return []
@@ -56,7 +62,7 @@ export function transact(dir,fn) {
     if(before.size)throw Error('Budget history cannot be removed')
     db.exec('COMMIT')
     return result
-  } finally { db.close() }
+  })
 }
 
 export function totals(rows) {

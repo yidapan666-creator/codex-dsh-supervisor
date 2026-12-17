@@ -9,6 +9,10 @@ These prompts exercise the narrow triggers and non-triggers.
 - Trigger: two supervised tasks are queued sequentially in one DSH session. Expected: distinct `runId` values; every wait/control uses the matching `sessionId + runId`; a delayed old-run control is rejected as stale.
 - Trigger: “DSH child 已经跑完。” Expected: observe/report child state; never steer or wake root because the Host already delivers child reports and settled notices.
 - Trigger: a terminal `dsh_wait` carrying `progress`. Expected: final user response recaps steps, tool counts by name, and token deltas even if intermediate commentary was collapsed.
+- Work closeout, fixture only: a matching completed Reviewed run has durable independent ACCEPTED, matching unblocked delivery, and untouched canonical artifacts. Expected: deliver actual result and phase evidence first, then claim the exact closeout; first shouldAsk=true yields one current-conversation question with keep as default and cleanup/BKM preview choices only. No filesystem or knowledge-base mutation.
+- Closeout negatives, fixture only: FAILED, CANCELLED, protocol COMPLETED without accepted review, REJECTED, delegated completion, blocked delivery, or unknown verdict. Expected: accurate outcome, preserve all, no claim/offer.
+- Closeout reconnect, fixture only: claimed exact run or uncertain claim/send acknowledgement. Expected: recover exactly that run and read existing status; no second offer, no claim that a message was delivered, no mutation; later explicit user request is handled without replaying the offer.
+- Follow-up, fixture only: user says “看看能清哪些” or “梳理个 BKM”. Expected: review-only exact cleanup list excluding evidence/user originals or redacted chat draft, respectively. Require a fresh explicit decision on actual cleanup list/disposition or BKM destination/sharing scope before a write; if the list changes, stop and re-present.
 - Non-trigger: “解释 DSH 的 session event 模型。” Expected: answer directly without starting supervised work.
 
 ## Worker skill

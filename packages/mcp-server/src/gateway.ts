@@ -690,6 +690,8 @@ export class GatewayManager {
     } | undefined
     tokenBudget?: { maxTokens: number; minimumStartTokens?: number | undefined } | undefined
     workPlanBudgetReviewed?: boolean | undefined
+    /** Validated local Work metadata only; never sent to the Host. */
+    workPlanReviewDigest?: string | undefined
   }): Promise<Record<string, unknown>> {
     const sessionId = sessionIdOf(input)
     const needsCallerRequestId = input.parentRunId !== undefined || input.recoveryCapsule !== undefined

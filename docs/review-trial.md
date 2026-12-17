@@ -2,6 +2,8 @@
 
 The trial checks the supervisor's preview workflow without a paid provider. A
 healthy connection is not evidence of dispatch, progress, approval, or plan acceptance.
+For fresh Git reproduction and the separate connected Work smoke test, see the
+[delivery and recovery runbook](delivery-runbook.md).
 
 ## What review does and does not authorize
 

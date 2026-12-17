@@ -67,7 +67,12 @@ export function selectSnapshot(host, pin) {
   // Only show fields already redacted by the board projection.
   return {state:'linked',pin:{instance:pin.instance,key:pin.key},
     run:{label:row.label,status:row.status,executing:row.executing===true,verdict:row.verdict,
-      missing:row.missing,items:row.items.map(({id,title,message,time})=>({id,title,message,time}))}}
+      missing:row.missing,
+      mode:['reviewed','delegated','legacy'].includes(row.mode)?row.mode:null,
+      lastHostEventAt:Number.isFinite(row.lastHostEventAt)?row.lastHostEventAt:null,
+      rootUsageObservedAt:Number.isFinite(row.rootUsageObservedAt)?row.rootUsageObservedAt:null,
+      rootTokens:Number.isSafeInteger(row.rootTokens)&&row.rootTokens>=0?row.rootTokens:null,
+      items:row.items.map(({id,title,message,time})=>({id,title,message,time}))}}
 }
 
 // A hung read must not occupy the control connection or trigger a second admission.

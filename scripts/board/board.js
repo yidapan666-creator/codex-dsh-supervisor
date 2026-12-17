@@ -58,7 +58,14 @@ function draw() {
   if (r.profile) info.push(r.profile+' · Root '+r.rootRoute)
   if (r.criteria?.length) info.push(r.criteria.length+' 项验收条件')
   if (r.reviews != null) info.push(r.reviews+' 次监督决策')
-  if (r.rootTokens != null) info.push('DSH Root '+r.rootTokens.toLocaleString('en-US')+' tokens（含缓存）')
+  const eventStamp = value => Number.isFinite(value) && value > 0 && value <= Date.now()
+    ? date(value)+' '+clock(value)+(Date.now()-value>=300000?'（观察偏旧）':'') : '时间未知'
+  if (!preview) {
+    info.push('Host 最后任务事件：'+eventStamp(r.lastHostEventAt))
+    info.push(Number.isSafeInteger(r.rootTokens) && r.rootTokens >= 0
+      ? 'DSH Root '+r.rootTokens.toLocaleString('en-US')+' tokens（含缓存） · 最新用量观察：'+eventStamp(r.rootUsageObservedAt)
+      : 'Root 用量未知（不等于 0）')
+  }
   const showChecks = same && $('summary').querySelector('#criteria[open]')
   $('summary').innerHTML = (preview ? '<div class="demo">示例回放 · 以下为虚构对话，不计入实际任务和用量。</div>':'')+
     '<div class="meta"><span class="badge '+badge+'">'+esc(state(r))+'</span>'+info.map(t=>'<span>'+esc(t)+'</span>').join('')+'</div><h1>'+esc(r.label)+'</h1>'+
@@ -93,7 +100,7 @@ async function refresh() {
     const issues = data.filter(s=>!s.online || s.partial)
     notice(issues.map(s=>s.name+(s.online?' · 部分任务暂时不可用':' · 已断开，已有记录可能过期')).join('　'))
     $('live').className = issues.length?'':'good'
-    $('live').textContent = (issues.length?'同步异常 ':!primary?'未核对主机 ':'已同步 ')+clock(Date.now())
+    $('live').textContent = (issues.length?'同步异常 ':!primary?'未核对主机 ':'看板连接检查（不等于任务进展） ')+clock(Date.now())
     runs = data.flatMap(s=>s.runs).sort((a,b)=>b.updated-a.updated)
     draw()
   } catch {

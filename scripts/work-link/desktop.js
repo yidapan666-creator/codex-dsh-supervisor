@@ -30,7 +30,7 @@ function reset(reason) {
   el('details').hidden = true
   el('pin').disabled = true
 }
-function show({run,pin},detail) {
+function show({run,pin}) {
   const handoff=run.verdict==='ACCEPTED'
   const reasons={
     WAITING:['执行端','等待进展或子任务收敛（下方为最近一次观察）'],
@@ -45,12 +45,11 @@ function show({run,pin},detail) {
   el('live').hidden=false
   el('owner').textContent=owner
   el('next').textContent=next
-  const last = run.items.at(-1)
-  el('fresh').textContent = last ? '最后可见任务事件：' + last.title + ' · ' + ageOf(last.time) : '最后可见任务事件：尚无记录'
-  const knownUsage = Number.isFinite(detail?.rootTokens) && detail.rootTokens >= 0
-  const usage = knownUsage ? 'Root ' + detail.rootTokens.toLocaleString('zh-CN') + ' tokens（含缓存）；来源：看板已记录的 Root 样本，更新时间未知'
+  el('fresh').textContent = 'Host 最后任务事件：' + ageOf(run.lastHostEventAt)
+  const knownUsage = Number.isFinite(run.rootTokens) && run.rootTokens >= 0
+  const usage = knownUsage ? 'Root ' + run.rootTokens.toLocaleString('zh-CN') + ' tokens（含缓存）；最新 Root 用量观察：' + ageOf(run.rootUsageObservedAt)
     : '用量未知；未收到可匹配的 Root 样本（不等于 0）'
-  const mode = detail?.mode === 'reviewed' ? '监管模式' : detail?.mode === 'delegated' ? '委派模式' : ''
+  const mode = run.mode === 'reviewed' ? '监管模式' : run.mode === 'delegated' ? '委派模式' : ''
   el('meter').textContent = [usage, mode].filter(Boolean).join(' · ')
 
   shown = pin
@@ -93,19 +92,7 @@ async function refresh() {
     if (!globalThis.document || request!==active || hash!==location.hash) return
     if (data.state!=='linked') reset(data.state)
     else if (data.pin.instance!==data.instance || (pin && (data.pin.instance!==pin[1] || data.pin.key!==pin[2]))) reset('mismatch')
-    else {
-      show(data)
-      // Existing boards serve static assets live. Use their read-only projection
-      // and match both the Host fingerprint and exact board key.
-      try {
-        const response=await fetch('/api/runs',{headers:{'X-DSH-Board':'1'},signal:request.signal})
-        if (!response.ok) throw Error()
-        const list=await response.json()
-        const h=list.find(h=>h.online&&!h.partial&&h.instance===data.pin.instance)
-        const row=h?.runs?.find(r=>r.id===data.pin.key)
-        if(globalThis.document&&row&&request===active&&hash===location.hash&&row.status===data.run.status)show(data,row)
-      }catch{}
-    }
+    else show(data)
     if(!globalThis.document||request!==active)return
     if (data.state !== 'offline') el('clock').textContent = '看板连接检查 · ' + timestamp(Date.now()) + '（不等于任务进展）'
   } catch {

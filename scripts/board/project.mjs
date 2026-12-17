@@ -59,6 +59,7 @@ export function projectRun(snapshot, row, history = row.executionAuthority?.deci
   const proposals = new Map()
   const calls = new Map()
   const samples = new Map()
+  let rootUsageObservedAt = null
   const metered = meteredCompactions(events)
   const guidanceEvents = []
   for (const e of events) {
@@ -84,7 +85,10 @@ export function projectRun(snapshot, row, history = row.executionAuthority?.deci
       }
     }
     const sample = usageSample(e)
-    if (sample && !(e.type === 'compaction/summary' && metered.has(e.data.compactionId))) samples.set(sample.key, sample.buckets)
+    if (sample && !(e.type === 'compaction/summary' && metered.has(e.data.compactionId))) {
+      samples.set(sample.key, sample.buckets)
+      rootUsageObservedAt = Number.isFinite(e.time) ? e.time : null
+    }
     if (e.type !== 'user/message' || e.seq <= boundary) continue
     const content = e.data?.content ?? e.data?.message?.content
     if (!Array.isArray(content) || !content[0]?.text?.startsWith?.('DSH plan guidance v1')) continue
@@ -146,6 +150,9 @@ export function projectRun(snapshot, row, history = row.executionAuthority?.deci
     ...(plan ? {profile:plan.profile, rootRoute:plan.root.model+' · '+plan.root.effort} : {}),
     criteria, status, executing, mode: packet.supervisionMode ?? 'legacy', updated: Math.max(events.at(-1)?.time ?? 0, items.at(-1)?.time ?? 0),
     verdict: items.findLast(i => i.title === actions.record_review && i.sender === 'codex')?.message ?? null,
+    // Use the event times from the accepted Host snapshot, never the poll clock.
+    lastHostEventAt: Number.isFinite(events.at(-1)?.time) ? events.at(-1).time : null,
+    rootUsageObservedAt,
     reviews: history?.recording === 'RECORDED' ? reviews : null, rootTokens: samples.size ? total : null,
     missing: limited + Math.max(0, items.length - 100), historyUnavailable: !!row.executionAuthorityWarning || history?.recording === 'NOT_RECORDED' || (!!packet.executionReviewContract && !history),
     count: items.length, items: items.length <= 100 ? items : [items[0], ...items.slice(-99)],

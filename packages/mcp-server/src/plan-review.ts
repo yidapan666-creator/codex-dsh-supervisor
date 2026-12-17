@@ -186,6 +186,7 @@ export function createPlanReview(nowMs = Date.now) {
       if (latest.digest !== digest || version(task, selected) !== latest.executionDigest) {
         throw new PlanReviewError('PLAN_REVIEW_CHANGED', 'The current plan differs from its reviewed version. Show the new preview and ask for a current decision before dispatch.')
       }
+      return latest.digest
     },
   }
 }
