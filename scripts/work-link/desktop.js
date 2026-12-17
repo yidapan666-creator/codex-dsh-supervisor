@@ -8,10 +8,20 @@ const labels = {WAITING:'等待中',COMPLETED:'运行完成',FAILED:'运行失�
   APPROVAL_REQUIRED:'待批准',ESCALATION_REQUIRED:'需升级处理',SUPERVISOR_REQUIRED:'待监督'}
 let active, shown, timer
 const timestamp = ms => new Date(ms).toLocaleTimeString('zh-CN',{hour12:false})
+// Observation age is not a task timeout or a worker heartbeat.
+const OBSERVATION_STALE_MS = 300_000
+const validTime = ms => Number.isFinite(ms) && ms > 0 && ms <= Date.now()
+function ageOf(ms) {
+  if (!validTime(ms)) return '时间未知'
+  const seconds = Math.floor((Date.now() - ms) / 1000)
+  const age = seconds < 60 ? seconds + ' 秒前' : seconds < 3600 ? Math.floor(seconds / 60) + ' 分钟前' : new Date(ms).toLocaleString('zh-CN')
+  return Date.now() - ms >= OBSERVATION_STALE_MS ? age + '（观察偏旧，不代表任务停滞）' : age
+}
 function reset(reason) {
   shown = null
   el('live').hidden=true
   el('state').textContent = '未同步'
+  el('clock').textContent = reason === 'offline' ? '连接检查失败 · ' + timestamp(Date.now()) : '尚未确认连接'
   el('title').textContent = messages[reason] || messages.offline
   el('hint').textContent = '不会按标题切换到其他任务，也不会重新派发。'
   el('ids').textContent = ''
@@ -23,7 +33,7 @@ function reset(reason) {
 function show({run,pin},detail) {
   const handoff=run.verdict==='ACCEPTED'
   const reasons={
-    WAITING:['执行端','等待进展或子任务收敛'],
+    WAITING:['执行端','等待进展或子任务收敛（下方为最近一次观察）'],
     APPROVAL_REQUIRED:['等待授权','核对操作范围和审批请求'],
     QUESTION_REQUIRED:['等待答复','查看执行端的问题'],
     SUPERVISOR_REQUIRED:['等待 GPT 复核','核对阶段成果及执行权限'],
@@ -35,10 +45,13 @@ function show({run,pin},detail) {
   el('live').hidden=false
   el('owner').textContent=owner
   el('next').textContent=next
-  const last=run.items.at(-1)
-  const seconds=last?.time?Math.max(0,Math.round((Date.now()-last.time)/1000)):null
-  el('fresh').textContent=seconds===null?'':(seconds<60?seconds+' 秒前':seconds<3600?Math.floor(seconds/60)+' 分钟前':new Date(last.time).toLocaleString('zh-CN'))
-  el('meter').textContent=[last?.title,Number.isFinite(detail?.rootTokens)?'Root '+detail.rootTokens.toLocaleString()+' tokens（含缓存）':'',detail?.mode==='reviewed'?'监管模式':detail?.mode==='delegated'?'委派模式':''].filter(Boolean).join(' · ')
+  const last = run.items.at(-1)
+  el('fresh').textContent = last ? '最后可见任务事件：' + last.title + ' · ' + ageOf(last.time) : '最后可见任务事件：尚无记录'
+  const knownUsage = Number.isFinite(detail?.rootTokens) && detail.rootTokens >= 0
+  const usage = knownUsage ? 'Root ' + detail.rootTokens.toLocaleString('zh-CN') + ' tokens（含缓存）；来源：看板已记录的 Root 样本，更新时间未知'
+    : '用量未知；未收到可匹配的 Root 样本（不等于 0）'
+  const mode = detail?.mode === 'reviewed' ? '监管模式' : detail?.mode === 'delegated' ? '委派模式' : ''
+  el('meter').textContent = [usage, mode].filter(Boolean).join(' · ')
 
   shown = pin
   el('state').textContent = run.executing ? '执行中' : labels[run.status] ?? run.status
@@ -86,6 +99,7 @@ async function refresh() {
       // and match both the Host fingerprint and exact board key.
       try {
         const response=await fetch('/api/runs',{headers:{'X-DSH-Board':'1'},signal:request.signal})
+        if (!response.ok) throw Error()
         const list=await response.json()
         const h=list.find(h=>h.online&&!h.partial&&h.instance===data.pin.instance)
         const row=h?.runs?.find(r=>r.id===data.pin.key)
@@ -93,7 +107,7 @@ async function refresh() {
       }catch{}
     }
     if(!globalThis.document||request!==active)return
-    el('clock').textContent = timestamp(Date.now())
+    if (data.state !== 'offline') el('clock').textContent = '看板连接检查 · ' + timestamp(Date.now()) + '（不等于任务进展）'
   } catch {
     if (globalThis.document&&request===active) reset('offline')
   } finally {

@@ -125,7 +125,7 @@
 
 复核日 2027-03-01
 
-结论 先用 dsh_prepare 对照当前目标读取项目证据。把最终交付物和每项工作的目的、输入、输出、边界及复核手段写入任务。支持 intent-v1 时把用户原话或有来源的概括映射可验收结果。新 Work 任务先预览版本，默认在对话审核后才派发，明确跳过只作用于这单；预览版本不是用户批准。未解的权限、范围或验收歧义先停下，参考资料只作证据。准入前若项目证据或已保存的派发偏好改变，重新核对后再派发。
+结论 先用 dsh_prepare 对照当前目标读取项目证据。把最终交付物和每项工作的目的、输入、输出、边界及复核手段写入任务；在第一次派发前保存调用方请求 ID，续做也先生成 ID，结果不明用同一个 ID 核对，不重新开单。支持 intent-v1 时把用户原话或有来源的概括映射可验收结果。新 Work 任务先预览版本，默认在对话审核后才派发，明确跳过只作用于这单；预览版本不是用户批准。未解的权限、范围或验收歧义先停下，参考资料只作证据。准入前若项目证据或已保存的派发偏好改变，重新核对后再派发。
 
 依据 月度退货率样例的分母、分子和观察窗分别对应独立验收项。模拟更改明细后，旧摘要的首次派发被拒绝，已准入的相同请求重试仍只产生一次派发。模拟桌面组件和预算案分别验证排序、原话、拒绝、额度和续跑边界。
 
@@ -134,7 +134,7 @@
 失效条件 项目筛选算法、准入快照、任务编译和请求去重契约变化时，重跑上述测试并检查首次派发和重试两条路径。
 
 - 证据 packages/mcp-server/tests/universal-task.spec.ts b36e45d2699efc1e7274f4524b1a9ffbf6de9657afdea799d73e208587cbd440
-- 证据 packages/mcp-server/src/gateway.ts 0ff5e15fc11e15468535b2bc724bbc9c1b599551ae6354ad2890eb7d081115b9
+- 证据 packages/mcp-server/src/gateway.ts ac2c71d1d4a5054ddce7c821f40cf31da8acd739ddc3730a3579713583884542
 - 证据 packages/dsh-supervisor-tools/project-memory.mjs caabfce2c50a25d9df18137fd43957e32552dc16d35113924bc804dc6ecd397e
 - 证据 packages/dsh-supervisor-tools/working-memory.mjs 82a3a0286bf369fb9d4fb661520c2930fd31b058369783175b2da7912f3c2f7e
 - 证据 packages/mcp-server/tests/task-intent.spec.ts 60162de8456b6369d237442b758805af28c99657b45009801e94cc466300f401
@@ -156,7 +156,7 @@
 
 - 证据 packages/mcp-server/src/reasoning.ts 2c465ff63df6ee4bdee4c42975fde03ce3aa8dd91106427b310304eb2be17f51
 - 证据 packages/mcp-server/src/reasoning-policy.json 11aee165146f1035cabc9be1c1aaad977402668bc2fbb1ec339af6f5bfe6593e
-- 证据 packages/mcp-server/tests/reasoning.spec.ts 9e96838ece8750a53f42ea9ccfbb27b072e24eb4132c9bfb5ba32e37908a7feb
+- 证据 packages/mcp-server/tests/reasoning.spec.ts e8c3cfc8076dbe4fd833adeaf6e76ec16f8f3beb9b6fdd5dbd9c25d5b2153b0f
 - 证据 packages/dsh-supervisor-tools/tests/provider-native-boundary.spec.ts fce45eda8c982580deb5ebd48ee5ec5ab75cf71b2c5a2bdc316ccf8aded10d32
 - 证据 packages/dsh-supervisor-tools/src/model-route.ts 542292f513a4ed6a61626c0f5371b115543e7c1c9190f189e05d5829f09f0a21
 - 证据 docs/reasoning-policy-zh.md 4bfcd99de6bf4e9005273d0a37f0c365345c2735ba2b3bd3b19569f3782be63e
@@ -234,13 +234,13 @@
 
 依据 任务查询使用独立连接，15 秒超时只释放查询连接。测试覆盖查询卡住、迟到响应、换主机、重复派发请求和配置回滚。侧栏只读且不写入原生会话列表。
 
-验证 候选用隔离的模拟 Host 运行真实 Work MCP 入口，检验不预览不派发、预算漂移拒绝，以及任务发现的原有行为。运行 node --test scripts/work-link/check.test.mjs 和 node scripts/work-link/config.mjs check。切换后还要重新加载客户端，并把实际返回的主机与 status 对照。
+验证 候选用隔离的模拟 Host 运行真实 Work MCP 入口，检验不预览不派发、预算漂移拒绝，以及任务发现的原有行为。离线档另经真实 stdio 展示预览，不创建 Host 或工作预算账本。运行 node --test scripts/work-link/check.test.mjs scripts/work-link/review-trial.test.mjs 和 node scripts/work-link/config.mjs check。切换后还要重新加载客户端，并把实际返回的主机与 status 对照。
 
 失效条件 准入回执、Host 身份、看板投影或 MCP 配置格式变化时重测。
 
-- 证据 scripts/work-link/entry.mjs 8add19428af45f2e0bff06c1d13a6f51c61f9878554ae8a265b8cb1bdb24a000
+- 证据 scripts/work-link/entry.mjs 230ffbe61edfae48bcf5452bb4b01b323285774253d0e088ae68f3d1f5c901d2
 - 证据 scripts/work-link/link.mjs 1128093738ecf2e14a3561e75f83722dfdf598ef18c733b8b2c56f353796f334
 - 证据 scripts/work-link/runtime.mjs 1407944fcc114eef53dded2f1e20b5bee6101c952c3a5a335c239f4ce3e3391c
 - 证据 scripts/work-link/board.mjs f5475f5470dd0f0c81f6ba7cbf2687e5661b863bc65e9a3c5213eb4b45137a65
 - 证据 scripts/work-link/config.mjs 956fdacb98f6e78f160ea851b1720c6905ee89adf1b25e245514c9e3c8e59f98
-- 证据 scripts/work-link/check.test.mjs cc4d7af55f5ef5f921fe1ee8dd59a0775f49872c54e59e3646d68a0d86a52d6c
+- 证据 scripts/work-link/check.test.mjs 6f46a63d34ea9c15d9f59bc45db5cbb73634e3d62acf119f13be64e2b48e9d0b

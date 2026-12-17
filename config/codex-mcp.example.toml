@@ -23,6 +23,9 @@ tool_timeout_sec = 360
 approval_mode = "prompt"
 
 [mcp_servers.dsh_gate.env]
+# The generic CLI defaults to preview-only. If intentionally running a connected
+# conversation-aware supervisor, explicitly opt in (see docs/review-trial.md).
+# DSH_GATE_MCP_PROFILE = "supervised"
 DSH_HOST_URL = "http://127.0.0.1:8080"
 DSH_HOST_TOKEN_FILE = "<workspace-root>/.dsh-state/host/auth.token"
 DSH_WORKER_PROVIDER = "deepseek-official"

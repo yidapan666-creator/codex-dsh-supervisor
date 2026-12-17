@@ -350,7 +350,7 @@ describe('reviewed supervision across risk, progress and lifecycle boundaries', 
     api.setRunning('s1', false)
     api.setEvents('s1', [...events, event('turn/start', seq + 1, { turn: 1 }), end(seq + 2, 'interrupted')])
     const recovered = await manager.recover({ sessionId: 's1', runId: receipt.runId as string })
-    const continuation = { sessionId: 's1', objective: 'continue', parentRunId: receipt.runId as string,
+    const continuation = { sessionId: 's1', objective: 'continue', requestId: '44444444-4444-4444-8444-444444444444', parentRunId: receipt.runId as string,
       recoveryCapsule: recovered.recoveryCapsule }
     await expect(manager.task({ ...continuation, reviewWatchPaths: ['different'] })).rejects.toThrow(/reviewWatchPaths must match/)
     await expect(manager.task(continuation)).resolves.toMatchObject({ reviewWatchPaths: ['src/api.ts'], supervisionMode: 'reviewed', terminalReviewContract: 'criteria-v1' })

@@ -82,7 +82,7 @@ export function watch(dir,id) {
   proc.unref()
 }
 
-export function wireBudget(manager,dir,hostId,launch=watch) {
+export function wireBudget(manager,dir,hostId,launch=watch,{requireCallerRequestId=false}={}) {
   const admit=gateAdmissions(manager.connection(),dir)
   const task=manager.task.bind(manager),prepare=manager.prepare.bind(manager)
   manager.prepare=async input=>{
@@ -111,6 +111,10 @@ export function wireBudget(manager,dir,hostId,launch=watch) {
     return {...result,workBudget}
   }
   manager.task=async input=>{
+    const {workPlanBudgetReviewed,...workerInput}=input
+    if((requireCallerRequestId||workPlanBudgetReviewed===true)&&
+       (typeof input.requestId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId)))
+      throw Error('WORK_REQUEST_ID_REQUIRED: provide the original caller requestId (UUID) before preparing or dispatching Work')
     const sessionId=input.sessionId??input.taskId
     const requestId=input.requestId??randomUUID()
     const id=keyOf(sessionId,requestId)
@@ -118,7 +122,11 @@ export function wireBudget(manager,dir,hostId,launch=watch) {
     identified(manager,hostId)
     const prior=taskPacketEntries(snapshot.events).find(({packet:p})=>p.sessionId===sessionId&&p.requestId===requestId)
     const previous=readLedger(dir).find(r=>r.id===id)
-    if(prior&&!previous?.managed)return task(input)
+    if(prior&&!previous?.managed){
+      const tokenBudget=workerInput.tokenBudget
+      return task(tokenBudget?.minimumStartTokens===undefined?workerInput:
+        {...workerInput,tokenBudget:{maxTokens:tokenBudget.maxTokens}})
+    }
     if(!prior)await syncLedger(manager,dir,hostId)
     const saved=prefs(dir)
     const routed=route(input,saved,previous)
@@ -132,7 +140,8 @@ export function wireBudget(manager,dir,hostId,launch=watch) {
         const dispatch=r.autoEconomy&&(input.supervisionMode==='delegated'||
           (!input.supervisionMode&&input.writerMode==='read_only'&&!input.executionBrief))
           ? {...input,reasoning:undefined,reasoningEffort:'low'}:routed
-        return task({...dispatch,requestId,tokenBudget:{maxTokens:r.limit},
+        const {workPlanBudgetReviewed:_,...dispatchInput}=dispatch
+        return task({...dispatchInput,requestId,tokenBudget:{maxTokens:r.limit},
           authority:{...input.authority,maxDirectChildren:r.children}})
       })
     }catch(e){

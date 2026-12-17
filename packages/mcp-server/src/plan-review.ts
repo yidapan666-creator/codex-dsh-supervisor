@@ -24,7 +24,7 @@ type TaskForReview = Parameters<typeof compileGuidedTask>[0] & {
   acceptanceCriteria?: string[] | undefined
   verification?: string[] | undefined
   escalationConditions?: string[] | undefined
-  tokenBudget?: { maxTokens: number } | undefined
+  tokenBudget?: { maxTokens: number; minimumStartTokens?: number | undefined } | undefined
   authority?: {
     maxDirectChildren?: number | undefined
     preAuthorizedActions?: string[] | undefined
@@ -53,6 +53,7 @@ function bounds(task: TaskForReview) {
     writerMode: task.writerMode,
     allowedScope: task.allowedScope ?? [],
     maxTokens: task.tokenBudget?.maxTokens,
+    minimumStartTokens: task.tokenBudget?.minimumStartTokens ?? task.tokenBudget?.maxTokens,
     maxDirectChildren: task.authority?.maxDirectChildren,
     supervisionMode: task.supervisionMode,
     preAuthorizedActions: task.authority?.preAuthorizedActions ?? [],
@@ -62,14 +63,24 @@ function bounds(task: TaskForReview) {
 
 const MAX_PREVIEWS = 64
 const TTL_MS = 60 * 60 * 1_000
-type Stored = { digest: string; bounds: ReturnType<typeof bounds>; expires: number }
+type PlanReviewCode = 'PLAN_REVIEW_MISSING' | 'PLAN_REVIEW_EXPIRED' | 'PLAN_REVIEW_CHANGED' | 'PLAN_REVIEW_PREVIEW_ONLY'
+export class PlanReviewError extends Error {
+  constructor(readonly code: PlanReviewCode, message: string) { super(message) }
+}
+type Stored = {
+  digest: string
+  executionDigest: string
+  bounds: ReturnType<typeof bounds>
+  sectionDigests: Record<string, string>
+  expires: number
+}
 
 /**
  * The latest fresh preview per request, before budget/admission. No durable approval
  * store or user identity assertion: only the caller's trusted conversation can supply
  * the plan decision. Restart may require the exact same preview again, never a new request.
  */
-export function createPlanReview() {
+export function createPlanReview(nowMs = Date.now) {
   const pending = new Map<string, Stored>()
   return {
     preview(task: TaskForReview, extensions: Extension[] = [], selected: string[] = [], questions: Question[] = []) {
@@ -79,6 +90,9 @@ export function createPlanReview() {
         throw new Error('Preview needs requestId, sessionId, checked projectDigest, explicit writer and supervision modes, budget and child cap')
       }
       if (task.parentRunId) throw new Error('Do not replan a recovery continuation')
+      if (task.tokenBudget.minimumStartTokens !== undefined && (!Number.isSafeInteger(task.tokenBudget.minimumStartTokens) || task.tokenBudget.minimumStartTokens <= 0 || task.tokenBudget.minimumStartTokens > task.tokenBudget.maxTokens)) {
+        throw new Error('minimumStartTokens must be positive and no greater than maxTokens')
+      }
       if (!task.objective.trim()) throw new Error('Preview needs a clear user objective')
       if (task.writerMode === 'writer' && !task.allowedScope?.every(path => path.trim().length && path === path.trim())) {
         throw new Error('Preview needs explicit writer scope')
@@ -107,17 +121,36 @@ export function createPlanReview() {
       }
       const brief = guided?.executionBrief ?? normalizeExecutionBrief(task.objective, task.executionBrief)
       const bound = bounds(task)
-      const digest = version(task, selected)
+      const executionDigest = version(task, selected)
+      // Bind user-visible wording separately from the exact executable payload.
+      const digest = createHash('sha256').update(normalizedJson([executionDigest, extensions, questions])).digest('hex')
       const updatedBounds = prev && normalizedJson(prev.bounds) !== normalizedJson(bound)
         ? { before: prev.bounds, after: bound } : undefined
       const previewWorkerPrompt = guided?.prompt ?? task.objective
+      const deliverable = brief.deliverable ?? task.objective
+      const order = guided?.order ?? brief.workstreams.map(s => s.id)
+      const acceptance = [...(task.acceptanceCriteria ?? []), ...(guided?.acceptanceCriteria ?? [])]
+      const verification = [...(task.verification ?? []), ...(guided?.verification ?? [])]
+      const sectionDigests = Object.fromEntries(Object.entries({
+        objective: [task.objective, task.rationale],
+        deliverable,
+        workOrder: [order, brief.workstreams.map(s => [s.id, s.dependsOn, s.outcome])],
+        acceptance: [acceptance, verification, brief.integration, brief.workstreams.map(s => [s.id, s.doneWhen])],
+        scopeAndLimits: bound,
+        options: [extensions, [...selected].sort()],
+        questions: [questions, task.intent?.questions],
+      }).map(([name, value]) => [name, createHash('sha256').update(normalizedJson(value)).digest('hex')]))
+      const changedSections = prev
+        ? Object.keys(sectionDigests).filter(name => prev.sectionDigests[name] !== sectionDigests[name])
+        : []
       // Count only unexpired entries, with a hard cap on unique pending requests.
-      const now = Date.now()
+      const now = nowMs()
       for (const [id, value] of pending) if (value.expires <= now) pending.delete(id)
       if (pending.size >= MAX_PREVIEWS) pending.delete(pending.keys().next().value!)
-      pending.set(key, { digest, bounds: bound, expires: now + TTL_MS })
+      const expires = now + TTL_MS
+      pending.set(key, { digest, executionDigest, bounds: bound, sectionDigests, expires })
       return {
-        status: 'READY' as const, reviewDigest: digest, modelCallsUsed: 0,
+        status: 'READY' as const, reviewDigest: digest, executionDigest, expiresAt: new Date(expires).toISOString(), modelCallsUsed: 0,
         reviewAuthority: 'conversation_only' as const,
         review: {
           objective: task.objective,
@@ -125,8 +158,8 @@ export function createPlanReview() {
           ...task.context === undefined ? {} : { workerContext: task.context },
           workerPrompt: previewWorkerPrompt,
           support: brief.source,
-          deliverable: brief.deliverable ?? task.objective,
-          order: guided?.order ?? brief.workstreams.map(s => s.id),
+          deliverable,
+          order,
           workstreams: brief.workstreams,
           integration: brief.integration,
           requirements: task.intent?.requirements ?? [],
@@ -135,10 +168,10 @@ export function createPlanReview() {
           questions: [...questions, ...(task.intent?.questions ?? [])],
           scopeAndLimits: bound,
           ...updatedBounds === undefined ? {} : { changedScopeOrLimits: updatedBounds },
-          ...prev && prev.digest !== digest ? { replacesVersion: prev.digest } : {},
+          ...prev && prev.digest !== digest ? { replacesVersion: prev.digest, changedSections, executionChanged: prev.executionDigest !== executionDigest } : {},
           constraints: [...(task.constraints ?? []), ...(guided?.constraints ?? [])],
-          acceptance: [...(task.acceptanceCriteria ?? []), ...(guided?.acceptanceCriteria ?? [])],
-          verification: [...(task.verification ?? []), ...(guided?.verification ?? [])],
+          acceptance,
+          verification,
           escalation: [...(task.escalationConditions ?? []), ...(guided?.escalationConditions ?? [])],
           extensions: extensions.map(option => ({ ...option, included: selected.includes(option.id) })),
           selectedExtensions: [...selected],
@@ -148,8 +181,10 @@ export function createPlanReview() {
     check(task: TaskForReview, digest: string | undefined, selected: string[] = []) {
       const key = task.sessionId + ':' + task.requestId
       const latest = pending.get(key)
-      if (!digest || !latest || latest.expires <= Date.now() || latest.digest !== digest || version(task, selected) !== digest) {
-        throw new Error('Show and review the current prepared plan before dispatch. The preview is missing, expired or no longer matches.')
+      if (!digest || !latest) throw new PlanReviewError('PLAN_REVIEW_MISSING', 'Show and review the current prepared plan before dispatch. No matching preview is available; regenerate it using the same request ID.')
+      if (latest.expires <= nowMs()) throw new PlanReviewError('PLAN_REVIEW_EXPIRED', 'The prepared plan preview expired. Refresh the same request and compare the displayed version before dispatch.')
+      if (latest.digest !== digest || version(task, selected) !== latest.executionDigest) {
+        throw new PlanReviewError('PLAN_REVIEW_CHANGED', 'The current plan differs from its reviewed version. Show the new preview and ask for a current decision before dispatch.')
       }
     },
   }

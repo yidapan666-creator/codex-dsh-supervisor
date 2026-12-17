@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { chmod, mkdtemp, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -645,14 +646,14 @@ describe('Web-visible task identity', () => {
     })
     if (recovered.recoveryCapsule === undefined) throw new Error('expected recovery capsule')
 
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1',
       objective: 'resume from the durable recovery evidence',
       parentRunId: '44444444-4444-4444-8444-444444444444',
       recoveryCapsule: recovered.recoveryCapsule,
     })).rejects.toThrow(/does not match continuation parentRunId/)
 
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1',
       objective: 'resume from the durable recovery evidence',
       parentRunId: interruptedRunId,
@@ -663,7 +664,7 @@ describe('Web-visible task identity', () => {
       },
     })).rejects.toThrow(/must match the interrupted parent run/)
 
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1',
       objective: 'resume from the durable recovery evidence',
       parentRunId: interruptedRunId,
@@ -671,7 +672,7 @@ describe('Web-visible task identity', () => {
       writerMode: 'read_only',
     })).rejects.toThrow(/writerMode must match the interrupted parent run/)
 
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1',
       objective: 'resume from the durable recovery evidence',
       parentRunId: interruptedRunId,
@@ -679,7 +680,7 @@ describe('Web-visible task identity', () => {
       supervisionMode: 'delegated',
     })).rejects.toThrow(/supervisionMode must match the interrupted parent run/)
 
-    const continuation = await manager.task({
+    const continuation = await manager.task({ requestId: randomUUID(),
       sessionId: 's1',
       objective: 'resume from the durable recovery evidence',
       parentRunId: interruptedRunId,
@@ -735,7 +736,7 @@ describe('Web-visible task identity', () => {
     })
     expect(recovered).not.toHaveProperty('recovery')
     if (recovered.recoveryCapsule === undefined) throw new Error('expected diagnostic recovery capsule')
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1', objective: 'unsafe automatic retry', parentRunId: interruptedRunId,
       recoveryCapsule: recovered.recoveryCapsule,
     })).rejects.toThrow(/cannot be continued automatically/)
@@ -764,7 +765,7 @@ describe('Web-visible task identity', () => {
     const recovered = await manager.recover({ sessionId: 's1', runId: interruptedRunId })
     if (recovered.recoveryCapsule === undefined) throw new Error('expected recovery capsule')
 
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1', objective: 'missing capsule', parentRunId: interruptedRunId,
     })).rejects.toThrow(/parentRunId requires the exact recoveryCapsule/)
 
@@ -772,7 +773,7 @@ describe('Web-visible task identity', () => {
       ...recovered.recoveryCapsule,
       objective: 'fabricated but schema-valid evidence',
     })
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1', objective: 'fabricated capsule', parentRunId: interruptedRunId,
       recoveryCapsule: fabricated,
     })).rejects.toThrow(/does not match Host durable evidence/)
@@ -802,7 +803,7 @@ describe('Web-visible task identity', () => {
     const recovered = await manager.recover({ sessionId: 's1', runId: interruptedRunId })
     if (recovered.recoveryCapsule === undefined) throw new Error('expected recovery capsule')
 
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's2', objective: 'cross-session continuation', parentRunId: interruptedRunId,
       recoveryCapsule: recovered.recoveryCapsule,
     })).rejects.toThrow(/is not the current durable interrupted run for session s2/)
@@ -814,7 +815,7 @@ describe('Web-visible task identity', () => {
       event('turn/start', 1, { turn: 1 }),
       event('turn/end', 2, { turn: 1, reason: { kind: 'completed' } }),
     ])
-    await expect(manager.task({
+    await expect(manager.task({ requestId: randomUUID(),
       sessionId: 's1', objective: 'stale continuation', parentRunId: interruptedRunId,
       recoveryCapsule: recovered.recoveryCapsule,
     })).rejects.toThrow(/is not the current durable interrupted run for session s1/)

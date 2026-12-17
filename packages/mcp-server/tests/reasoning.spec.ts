@@ -95,7 +95,7 @@ it('preserves parent effort and child cap after interruption even without fresh 
   row.events.push(event('turn/start',seq,{turn:1}),event('turn/end',seq+1,{turn:1,reason:{kind:'interrupted'}}))
   const recovered=await manager.recover({sessionId:'root',runId:first.runId})
   expect(recovered.recoveryCapsule).toBeDefined()
-  const continuation={...prepare,parentRunId:first.runId,recoveryCapsule:recovered.recoveryCapsule}
+  const continuation={...prepare,requestId:randomUUID(),parentRunId:first.runId,recoveryCapsule:recovered.recoveryCapsule}
   api.failModels=true
   await expect(manager.task({...continuation,authority:{maxDirectChildren:2}})).rejects.toThrow(/child cap/)
   await expect(manager.task({...continuation,reasoning:{profile:'economy'}})).rejects.toThrow(/inherits/)

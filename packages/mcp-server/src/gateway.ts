@@ -30,7 +30,7 @@ import {
   type TokenBudgetStateReceipt,
 } from './host.js'
 import {
-  FAILURE_MESSAGE_LIMIT, recoveryCapsuleSchema, taskPacketV2Schema, reviewWatchPathsSchema,
+  FAILURE_MESSAGE_LIMIT, recoveryCapsuleSchema, taskAdmissionReceiptSchema, taskPacketV2Schema, reviewWatchPathsSchema,
   telemetrySessionStatsSchema, telemetryTokenUsageSchema,
   type DshEvent, type ExecutionBrief, type ExecutionBriefInput, type Observation, type RecoveryCapsule,
   type SupervisionMode, type TaskRuntimeState,
@@ -688,9 +688,20 @@ export class GatewayManager {
       preAuthorizedActions?: string[] | undefined
       preAuthorizedDecisionCategories?: DecisionCategory[] | undefined
     } | undefined
-    tokenBudget?: { maxTokens: number } | undefined
+    tokenBudget?: { maxTokens: number; minimumStartTokens?: number | undefined } | undefined
+    workPlanBudgetReviewed?: boolean | undefined
   }): Promise<Record<string, unknown>> {
     const sessionId = sessionIdOf(input)
+    const needsCallerRequestId = input.parentRunId !== undefined || input.recoveryCapsule !== undefined
+      || input.intent !== undefined || input.intentDigest !== undefined
+    if (needsCallerRequestId && input.requestId === undefined) {
+      throw new Error('Managed tasks and continuations require a caller-supplied requestId; save it before dispatch and reuse it on retry')
+    }
+    if (input.requestId !== undefined && !taskAdmissionReceiptSchema.shape.requestId.safeParse(input.requestId).success) {
+      throw new Error('requestId must be a UUID')
+    }
+    // Only the legacy one-shot interface may generate an ID. If its first
+    // receipt is lost the caller must locate that run, not submit it again.
     const guided=compileGuidedTask(input)
     const connection = await this.locate(sessionId)
     const snapshot = await connection.refreshSession(sessionId)
@@ -792,7 +803,9 @@ export class GatewayManager {
     }
     const defaultLimit = replay ? replay.budget?.maxTokens : inheritedIntent ? inheritedIntent.budget?.maxTokens
       : saved?.maxTokens ?? this.config.defaultTaskTokenBudget
-    const budget = input.tokenBudget ?? (defaultLimit === undefined ? undefined : {maxTokens:defaultLimit})
+    const budget = input.tokenBudget === undefined
+      ? (defaultLimit === undefined ? undefined : { maxTokens: defaultLimit })
+      : { maxTokens: input.tokenBudget.maxTokens }
     const defaultChecks=guided ? normalizeTaskInstructions({writerMode}) : undefined
     const combine=(current: string[] | undefined, baseline: string[] | undefined, compiled: string[] | undefined) => {
       if (!baseline && !compiled) return current

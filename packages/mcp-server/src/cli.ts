@@ -21,10 +21,11 @@ try {
   process.exit(1)
 }
 
-const [{ createServer }, { serveStdio }] = await Promise.all([
+const [{ createServer, cliAdmissionProfile }, { serveStdio }] = await Promise.all([
   import('./server.js'),
   import('@modelcontextprotocol/server/stdio'),
 ])
-serveStdio(() => createServer(), {
+const profile = cliAdmissionProfile(process.env.DSH_GATE_MCP_PROFILE)
+serveStdio(() => createServer(undefined, { profile }), {
   onerror: error => process.stderr.write(`[dsh-gate] ${error.stack ?? error.message}\n`),
 })

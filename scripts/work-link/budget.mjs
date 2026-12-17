@@ -93,7 +93,14 @@ export function reserve(rows,{input,cwd,prefs,now=Date.now(),requireChoice=false
   const id=keyOf(sid,req)
   const {project,goal,exact,candidates}=identify(rows,cwd,objective,sid)
   if(rows.some(r=>r.request===req&&r.sid!==sid))throw Error('Request ID belongs to a different session')
-  const signature=digest(JSON.stringify([goal,parentRunId,input.tokenBudget?.maxTokens,input.authority?.maxDirectChildren,input.reasoning?.profile,input.context]))
+  const maxTokens=input.tokenBudget?.maxTokens
+  const explicitMinimum=input.tokenBudget?.minimumStartTokens
+  if(explicitMinimum!==undefined&&(!whole(explicitMinimum)||explicitMinimum===0||!whole(maxTokens)||explicitMinimum>maxTokens))
+    throw Error('minimumStartTokens must be a positive integer no larger than maxTokens')
+  // Keep historical signatures for all requests without a supplied floor.
+  const identity=[goal,parentRunId,maxTokens,input.authority?.maxDirectChildren,input.reasoning?.profile,input.context]
+  if(explicitMinimum!==undefined)identity.push(explicitMinimum)
+  const signature=digest(JSON.stringify(identity))
   const prior=rows.find(r=>r.id===id)
   if(prior){
     if(prior.status==='DECLINED')throw Error('Declined request. Correct it and use a fresh request ID.')
@@ -123,10 +130,17 @@ export function reserve(rows,{input,cwd,prefs,now=Date.now(),requireChoice=false
   const cap=first?.cap??requested??tier.tokens
   const allocated=totals(rows.filter(r=>r.group===group))
   const remaining=cap-allocated.committed
-  if(remaining<=0)throw Error('Original task budget exhausted or reserved. Reconcile before continuing.')
   const available=today(rows,now).available
+  const limit=Math.max(0,Math.min(requested??tier.tokens,remaining,available))
+  // Run inside the same locked reserve that creates the row, never only at preview time.
+  // A continuation draws from its surviving allocation; don't apply a new-plan floor.
+  const minimum=parentRunId?undefined:explicitMinimum??(input.workPlanBudgetReviewed===true?maxTokens:undefined)
+  if(minimum!==undefined&&limit<minimum){
+    const message='REPLAN_BUDGET_CHANGED: approved minimum '+minimum+' tokens, available '+limit+' tokens. Review a smaller plan or wait for budget.'
+    throw Object.assign(Error(message),{code:'REPLAN_BUDGET_CHANGED',minimumStartTokens:minimum,availableStartTokens:limit})
+  }
+  if(remaining<=0)throw Error('Original task budget exhausted or reserved. Reconcile before continuing.')
   if(available<=0)throw Error('Shanghai daily budget exhausted or reserved')
-  const limit=Math.min(requested??tier.tokens,remaining,available)
   const maxChildren=first?Math.min(first.children,tier.children):tier.children
   const wanted=input.authority?.maxDirectChildren??prefs?.maxDirectChildren??maxChildren
   const children=parent?parent.children:Math.min(wanted,maxChildren)
